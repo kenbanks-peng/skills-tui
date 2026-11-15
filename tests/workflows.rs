@@ -282,7 +282,7 @@ fn nested_discovery_reads_yaml_and_rejects_unsafe_names() {
         "---\nname: alpha\ndescription: >-\n  A multiline\n  description\n---\n",
     )
     .unwrap();
-    let skills = repository::discover(&f.repo).unwrap();
+    let skills = repository::discover(&f.repo).unwrap().skills;
     assert_eq!(skills.len(), 1);
     assert_eq!(skills[0].description, "A multiline description");
     skill(&nested, "../escape");
@@ -623,4 +623,85 @@ fn refresh_rejects_cyclic_content_without_replacing_the_installed_skill() {
     assert!(result.errors.iter().any(|error| error.contains("cycle")));
     assert_eq!(fs::read(installed.join("SKILL.md")).unwrap(), original);
     assert!(!installed.join("cycle").exists());
+}
+
+#[test]
+fn malformed_metadata_is_skipped_without_losing_valid_skills() {
+    for malformed in [
+        "---\nname: [broken\n---\n",
+        "---\nname: broken\ndescription: [not, text]\n---\n",
+        "---\nname: broken\n",
+    ] {
+        let f = Fixture::new();
+        f.skill("alpha");
+        f.skill("broken");
+        fs::write(f.repo.join("broken/SKILL.md"), malformed).unwrap();
+        let discovery = repository::discover(&f.repo).unwrap();
+        assert_eq!(discovery.skills.len(), 1);
+        assert_eq!(discovery.skills[0].name, "alpha");
+        assert_eq!(discovery.warnings.len(), 1);
+        assert!(discovery.warnings[0].contains(f.repo.join("broken/SKILL.md").to_str().unwrap()));
+        f.select(Scope::User, &["alpha"]);
+        let result = f.manager().run(Action::Synchronize).unwrap();
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert_eq!(result.inventory.warnings.len(), 1);
+        assert!(f.shared(Scope::User, "alpha").join("SKILL.md").exists());
+    }
+}
+
+#[test]
+fn incomplete_discovery_preserves_installed_selections_and_refreshes_valid_skills() {
+    let f = Fixture::new();
+    f.skill("alpha");
+    f.skill("broken");
+    f.select(Scope::User, &["alpha", "broken"]);
+    let mut manager = f.manager();
+    manager.run(Action::Synchronize).unwrap();
+    let installed = f.shared(Scope::User, "broken").join("SKILL.md");
+    let original = fs::read(&installed).unwrap();
+    fs::write(f.repo.join("broken/SKILL.md"), "---\nname: [broken\n---\n").unwrap();
+    fs::write(
+        f.repo.join("alpha/SKILL.md"),
+        "---\nname: alpha\ndescription: Updated\n---\n",
+    )
+    .unwrap();
+    let result = manager.run(Action::Refresh).unwrap();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(result.inventory.warnings.len(), 1);
+    assert_eq!(
+        result
+            .selections
+            .get(Scope::User, &f.locations.project)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(fs::read(&installed).unwrap(), original);
+    assert!(
+        fs::read_to_string(f.shared(Scope::User, "alpha").join("SKILL.md"))
+            .unwrap()
+            .contains("Updated")
+    );
+    // Once discovery is complete again, genuinely removed skills can be pruned.
+    fs::remove_dir_all(f.repo.join("broken")).unwrap();
+    let result = manager.run(Action::Synchronize).unwrap();
+    assert!(result.inventory.warnings.is_empty());
+    assert!(!installed.exists());
+}
+
+#[test]
+fn incomplete_discovery_does_not_adopt_partial_selection_state() {
+    let f = Fixture::new();
+    f.skill("alpha");
+    f.skill("broken");
+    skill(&f.shared(Scope::User, "broken"), "broken");
+    fs::write(f.repo.join("broken/SKILL.md"), "---\nname: [broken\n---\n").unwrap();
+    let result = f.manager().run(Action::Synchronize).unwrap();
+    assert!(
+        result
+            .selections
+            .get(Scope::User, &f.locations.project)
+            .is_none()
+    );
+    assert!(f.shared(Scope::User, "broken").exists());
 }

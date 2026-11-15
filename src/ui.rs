@@ -485,7 +485,9 @@ impl App {
             } else {
                 "Synchronizing skills in background..."
             })
-        } else if self.status.starts_with("Synchronized.") {
+        } else if self.status.starts_with("Synchronized.")
+            && self.snapshot.inventory.warnings.is_empty()
+        {
             ""
         } else {
             &self.status
@@ -1050,6 +1052,11 @@ pub fn run(manager: Manager) -> Result<()> {
                             app.installing = None;
                             snapshot.errors.join(" | ")
                         };
+                        if !snapshot.inventory.warnings.is_empty() {
+                            app.status.push_str(" | Warning: ");
+                            app.status
+                                .push_str(&snapshot.inventory.warnings.join(" | "));
+                        }
                         app.snapshot = snapshot;
                         app.repo_index = app
                             .repo_index

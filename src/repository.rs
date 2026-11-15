@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -25,6 +25,8 @@ pub struct Skill {
 pub struct Inventory {
     pub repos: BTreeMap<String, Vec<Skill>>,
     pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    pub incomplete: BTreeSet<String>,
 }
 #[derive(Deserialize, Serialize)]
 struct Stamp {
@@ -169,13 +171,19 @@ struct Metadata {
     #[serde(default)]
     description: String,
 }
-pub fn discover(directory: &Path) -> Result<Vec<Skill>> {
+#[derive(Clone, Debug, Default)]
+pub struct Discovery {
+    pub skills: Vec<Skill>,
+    pub warnings: Vec<String>,
+}
+pub fn discover(directory: &Path) -> Result<Discovery> {
     ensure!(
         directory.is_dir(),
         "Repository is not a directory: {}",
         directory.display()
     );
     let mut skills = BTreeMap::<String, Skill>::new();
+    let mut warnings = Vec::new();
     let walker = WalkDir::new(directory)
         .follow_links(false)
         .into_iter()
@@ -192,7 +200,13 @@ pub fn discover(directory: &Path) -> Result<Vec<Skill>> {
         }
         let path = entry.path().parent().context("Missing Skill directory")?;
         let text = fs::read_to_string(entry.path())?;
-        let (name, description) = parse_metadata(&text, path)?;
+        let (name, description) = match parse_metadata(&text, path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                warnings.push(format!("Skipped {}: {error:#}", entry.path().display()));
+                continue;
+            }
+        };
         ensure!(safe_name(&name), "Unsafe Skill name: {name}");
         if let Some(previous) = skills.get(&name) {
             bail!(
@@ -210,7 +224,10 @@ pub fn discover(directory: &Path) -> Result<Vec<Skill>> {
             },
         );
     }
-    Ok(skills.into_values().collect())
+    Ok(Discovery {
+        skills: skills.into_values().collect(),
+        warnings,
+    })
 }
 fn parse_metadata(text: &str, path: &Path) -> Result<(String, String)> {
     let fallback = path
@@ -244,8 +261,17 @@ pub fn inventory(locations: &Locations, repos: &[String], expiry: f64, force: bo
     let mut inventory = Inventory::default();
     for repo in repos {
         match checkout(locations, repo, expiry, force).and_then(|p| discover(&p)) {
-            Ok(skills) => {
-                inventory.repos.insert(repo.clone(), skills);
+            Ok(discovery) => {
+                if !discovery.warnings.is_empty() {
+                    inventory.incomplete.insert(repo.clone());
+                }
+                inventory.warnings.extend(
+                    discovery
+                        .warnings
+                        .into_iter()
+                        .map(|warning| format!("{repo}: {warning}")),
+                );
+                inventory.repos.insert(repo.clone(), discovery.skills);
             }
             Err(e) => inventory.errors.push(format!("{repo}: {e:#}")),
         }

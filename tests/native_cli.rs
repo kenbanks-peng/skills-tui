@@ -132,3 +132,48 @@ fn unknown_arguments_fail() {
         .unwrap();
     assert!(!output.status.success());
 }
+
+#[test]
+fn sync_warns_about_invalid_yaml_and_installs_valid_skills() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let locations = Locations::new(root.join("home"), root.join("project"));
+    locations.initialize().unwrap();
+    fs::create_dir_all(&locations.project).unwrap();
+    let repo = root.join("repository");
+    for name in ["alpha", "broken"] {
+        fs::create_dir_all(repo.join(name)).unwrap();
+    }
+    fs::write(repo.join("alpha/SKILL.md"), "---\nname: alpha\n---\n").unwrap();
+    fs::write(repo.join("broken/SKILL.md"), "---\nname: [broken\n---\n").unwrap();
+    let repo_url = url::Url::from_directory_path(&repo).unwrap().to_string();
+    fs::write(&locations.config, format!("repos = ['{repo_url}']\n")).unwrap();
+    let mut state = Selections::default();
+    state
+        .set(
+            Scope::User,
+            &locations.project,
+            vec![Selection {
+                repo: repo_url,
+                name: "alpha".into(),
+            }],
+        )
+        .unwrap();
+    state.save(&locations).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_skills-tui"))
+        .arg("--sync")
+        .current_dir(&locations.project)
+        .env("HOME", &locations.home)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("Warning:"));
+    assert!(stderr.contains(repo.join("broken/SKILL.md").to_str().unwrap()));
+    assert!(
+        locations
+            .shared(Scope::User)
+            .join("alpha/SKILL.md")
+            .exists()
+    );
+}

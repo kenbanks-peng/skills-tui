@@ -93,7 +93,13 @@ impl Manager {
                     .get(repo)
                     .is_some_and(|skills| skills.iter().any(|skill| skill.name == *name)),
                 "Cannot install {name}: repository check failed or Skill is absent. {}",
-                inventory.errors.join(" | ")
+                inventory
+                    .errors
+                    .iter()
+                    .chain(&inventory.warnings)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" | ")
             );
         }
         let mut errors = inventory.errors.clone();
@@ -101,7 +107,7 @@ impl Manager {
             if selections.get(scope, &self.locations.project).is_some() {
                 continue;
             }
-            if inventory.repos.len() != config.repos.len() {
+            if inventory.repos.len() != config.repos.len() || !inventory.incomplete.is_empty() {
                 continue;
             }
             let mut adopted = Vec::new();
@@ -204,10 +210,11 @@ impl Manager {
             };
             selected.retain(|s| {
                 config.repos.contains(&s.repo)
-                    && inventory
-                        .repos
-                        .get(&s.repo)
-                        .is_none_or(|skills| skills.iter().any(|skill| skill.name == s.name))
+                    && (inventory.incomplete.contains(&s.repo)
+                        || inventory
+                            .repos
+                            .get(&s.repo)
+                            .is_none_or(|skills| skills.iter().any(|skill| skill.name == s.name)))
             });
             selections.set(scope, &self.locations.project, selected)?;
         }

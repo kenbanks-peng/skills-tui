@@ -23,6 +23,9 @@ fn main() -> Result<()> {
             let mut manager = Manager::open(Locations::detect()?)?;
             let result = manager.run(Action::Synchronize)?;
             println!("{} Skill Instances changed.", result.changed);
+            for warning in &result.inventory.warnings {
+                eprintln!("Warning: {warning}");
+            }
             if !result.errors.is_empty() {
                 bail!("{}", result.errors.join("\n"));
             }
