@@ -103,41 +103,10 @@ impl Manager {
             );
         }
         let mut errors = inventory.errors.clone();
+        // Only explicit selections authorize installed content.
         for scope in [Scope::User, Scope::Project] {
-            if selections.get(scope, &self.locations.project).is_some() {
-                continue;
-            }
-            if inventory.repos.len() != config.repos.len() || !inventory.incomplete.is_empty() {
-                continue;
-            }
-            let mut adopted = Vec::new();
-            let mut ambiguous = false;
-            for path in files::entries(&self.locations.shared(scope))? {
-                if !path.join("SKILL.md").is_file() {
-                    continue;
-                }
-                let name = files::name(&path)?;
-                let repos = inventory
-                    .repos
-                    .iter()
-                    .filter(|(_, skills)| skills.iter().any(|s| s.name == name))
-                    .map(|(r, _)| r)
-                    .collect::<Vec<_>>();
-                if repos.len() > 1 {
-                    ambiguous = true;
-                    errors.push(format!(
-                        "{}: choose a repository in Skill Selection state before adoption",
-                        path.display()
-                    ));
-                } else if let Some(repo) = repos.first() {
-                    adopted.push(Selection {
-                        repo: (*repo).clone(),
-                        name,
-                    });
-                }
-            }
-            if !ambiguous {
-                selections.set(scope, &self.locations.project, adopted)?;
+            if selections.get(scope, &self.locations.project).is_none() {
+                selections.set(scope, &self.locations.project, Vec::new())?;
             }
         }
         if let Action::Toggle { repo, name, scope } = &action {
@@ -145,9 +114,7 @@ impl Manager {
             let mut selected = selections
                 .get(*scope, &self.locations.project)
                 .cloned()
-                .ok_or_else(|| {
-                    anyhow::anyhow!("Cannot adopt selections until all repositories are available")
-                })?;
+                .expect("Both selection scopes are initialized");
             if let Some(index) = selected
                 .iter()
                 .position(|s| s.repo == *repo && s.name == *name)
@@ -177,9 +144,7 @@ impl Manager {
             let mut selected = selections
                 .get(*scope, &self.locations.project)
                 .cloned()
-                .ok_or_else(|| {
-                    anyhow::anyhow!("Cannot adopt selections until all repositories are available")
-                })?;
+                .expect("Both selection scopes are initialized");
             ensure!(
                 !selected.iter().any(|s| s.name == *name && s.repo != *repo),
                 "Another selected repository has this Skill name"

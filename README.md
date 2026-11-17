@@ -67,12 +67,12 @@ Skill Selections are stored in
 `~/.local/state/skills-tui/skill-selections.toml`, separate from config.
 When the TUI opens, one background operation fetches repositories, updates changed
 selected Skills in User Scope and the current Project Scope, and synchronizes
-Agent Visibility. Failed repository checks preserve installed content. There are
+Agent Visibility. Failed repository checks preserve checked Skills. There are
 no periodic checks. Explicit installation and setting changes still synchronize
 their results; press `r` for another combined update and synchronization.
 The shared `~/.agents/skills` and `<project>/.agents/skills` locations are managed:
-unselected Skill Instances are removed after adoption. Do not store independent
-skills there.
+only checked Skills may remain there. Missing selections mean nothing is checked;
+existing Skills are never automatically selected. Do not store independent skills there.
 
 Copy mode creates self-contained Skill Instances. It preserves unrelated entries
 and removes only copies with a matching ownership marker.

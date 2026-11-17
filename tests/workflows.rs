@@ -82,18 +82,33 @@ fn skill(path: &Path, name: &str) {
     .unwrap();
 }
 #[test]
-fn adopts_installed_instances_and_restores_missing_selected_content() {
+fn missing_selections_remove_existing_skills_without_adoption() {
     let f = Fixture::new();
     f.skill("alpha");
-    skill(&f.shared(Scope::User, "alpha"), "alpha");
+    for scope in [Scope::User, Scope::Project] {
+        skill(&f.shared(scope, "alpha"), "alpha");
+    }
+    let result = f.manager().run(Action::Synchronize).unwrap();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    for scope in [Scope::User, Scope::Project] {
+        assert!(
+            result
+                .selections
+                .get(scope, &f.locations.project)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!f.shared(scope, "alpha").exists());
+    }
+}
+#[test]
+fn restores_missing_checked_skills_without_changing_configuration() {
+    let f = Fixture::new();
+    f.skill("alpha");
+    f.select(Scope::User, &["alpha"]);
     let original = fs::read(&f.locations.config).unwrap();
     let mut manager = f.manager();
-    assert!(manager.run(Action::Synchronize).unwrap().errors.is_empty());
-    let state = Selections::load(&f.locations).unwrap();
-    assert_eq!(
-        state.get(Scope::User, &f.locations.project).unwrap()[0].name,
-        "alpha"
-    );
+    assert_eq!(manager.run(Action::Synchronize).unwrap().changed, 1);
     fs::remove_dir_all(f.shared(Scope::User, "alpha")).unwrap();
     assert_eq!(manager.run(Action::Synchronize).unwrap().changed, 1);
     assert!(f.shared(Scope::User, "alpha").join("SKILL.md").is_file());
@@ -106,6 +121,7 @@ fn empty_scope_does_not_adopt_and_scopes_are_independent() {
     skill(&f.shared(Scope::User, "alpha"), "alpha");
     skill(&f.shared(Scope::Project, "alpha"), "alpha");
     f.select(Scope::User, &[]);
+    f.select(Scope::Project, &["alpha"]);
     let mut manager = f.manager();
     manager.run(Action::Synchronize).unwrap();
     assert!(!f.shared(Scope::User, "alpha").exists());
@@ -141,28 +157,33 @@ fn failed_repository_checks_preserve_selections_and_instances() {
     f.select(Scope::User, &["alpha"]);
     skill(&f.shared(Scope::User, "alpha"), "alpha");
     fs::remove_dir(&f.repo).unwrap();
+    f.select(Scope::Project, &[]);
+    skill(&f.shared(Scope::User, "unchecked"), "unchecked");
     let before = fs::read(f.locations.state.join("skill-selections.toml")).unwrap();
     let result = f.manager().run(Action::Synchronize).unwrap();
     assert!(!result.errors.is_empty());
     assert!(f.shared(Scope::User, "alpha").is_dir());
+    assert!(!f.shared(Scope::User, "unchecked").exists());
     assert_eq!(
         fs::read(f.locations.state.join("skill-selections.toml")).unwrap(),
         before
     );
 }
 #[test]
-fn failed_discovery_does_not_finish_first_run_adoption() {
+fn failed_discovery_still_removes_unchecked_skills() {
     let f = Fixture::new();
     skill(&f.shared(Scope::User, "independent"), "independent");
     fs::remove_dir(&f.repo).unwrap();
-    f.manager().run(Action::Synchronize).unwrap();
+    let result = f.manager().run(Action::Synchronize).unwrap();
+    assert!(!result.errors.is_empty());
     assert!(
-        Selections::load(&f.locations)
-            .unwrap()
+        result
+            .selections
             .get(Scope::User, &f.locations.project)
-            .is_none()
+            .unwrap()
+            .is_empty()
     );
-    assert!(f.shared(Scope::User, "independent").is_dir());
+    assert!(!f.shared(Scope::User, "independent").exists());
 }
 #[test]
 fn invalid_state_stops_cleanup() {
@@ -240,7 +261,7 @@ fn toggle_saves_intent_and_update_refreshes_only_requested_scope() {
     assert!(f.shared(Scope::Project, "alpha").exists());
 }
 #[test]
-fn duplicate_repository_names_stop_adoption() {
+fn duplicate_repository_names_do_not_adopt_unchecked_skills() {
     let f = Fixture::new();
     f.skill("alpha");
     let second = f.repo.parent().unwrap().join("second");
@@ -257,14 +278,15 @@ fn duplicate_repository_names_stop_adoption() {
     .unwrap();
     skill(&f.shared(Scope::User, "alpha"), "alpha");
     let result = f.manager().run(Action::Synchronize).unwrap();
-    assert!(!result.errors.is_empty());
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
     assert!(
         Selections::load(&f.locations)
             .unwrap()
             .get(Scope::User, &f.locations.project)
-            .is_none()
+            .unwrap()
+            .is_empty()
     );
-    assert!(f.shared(Scope::User, "alpha").exists());
+    assert!(!f.shared(Scope::User, "alpha").exists());
 }
 #[test]
 fn lock_prevents_two_managers_from_mutating_the_same_state() {
@@ -690,7 +712,7 @@ fn incomplete_discovery_preserves_installed_selections_and_refreshes_valid_skill
 }
 
 #[test]
-fn incomplete_discovery_does_not_adopt_partial_selection_state() {
+fn incomplete_discovery_removes_unchecked_skills() {
     let f = Fixture::new();
     f.skill("alpha");
     f.skill("broken");
@@ -701,7 +723,8 @@ fn incomplete_discovery_does_not_adopt_partial_selection_state() {
         result
             .selections
             .get(Scope::User, &f.locations.project)
-            .is_none()
+            .unwrap()
+            .is_empty()
     );
-    assert!(f.shared(Scope::User, "broken").exists());
+    assert!(!f.shared(Scope::User, "broken").exists());
 }
