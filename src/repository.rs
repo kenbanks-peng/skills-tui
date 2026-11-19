@@ -257,6 +257,25 @@ fn parse_metadata(text: &str, path: &Path) -> Result<(String, String)> {
     }
     Ok((metadata.name.unwrap_or(fallback), metadata.description))
 }
+/// Read existing sources without Git, cache writes, or network access.
+pub fn cached_inventory(locations: &Locations, repos: &[String]) -> Inventory {
+    let mut inventory = Inventory::default();
+    for repo in repos {
+        let path = if repo.starts_with("file://") {
+            Url::parse(repo)
+                .ok()
+                .and_then(|url| url.to_file_path().ok())
+        } else {
+            Some(locations.cache.join(format!("repo-{}", cache_key(repo))))
+        };
+        if let Some(path) = path {
+            if let Ok(discovery) = discover(&path) {
+                inventory.repos.insert(repo.clone(), discovery.skills);
+            }
+        }
+    }
+    inventory
+}
 pub fn inventory(locations: &Locations, repos: &[String], expiry: f64, force: bool) -> Inventory {
     let mut inventory = Inventory::default();
     for repo in repos {

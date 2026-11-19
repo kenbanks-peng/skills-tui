@@ -995,6 +995,21 @@ fn background_worker(
     actions: mpsc::Receiver<Action>,
     results: mpsc::Sender<Option<Result<Snapshot>>>,
 ) {
+    // Publish a read-only local snapshot before any network or deployment work.
+    let cached = (|| -> Result<Snapshot> {
+        let config = Config::load(&manager.locations.config)?;
+        Ok(Snapshot {
+            inventory: crate::repository::cached_inventory(&manager.locations, &config.repos),
+            config,
+            selections: Selections::load(&manager.locations)?,
+            disabled: state::load_disabled(&manager.locations)?,
+            errors: Vec::new(),
+            changed: 0,
+        })
+    })();
+    if results.send(Some(cached)).is_err() {
+        return;
+    }
     let mut next = Action::Refresh;
     loop {
         if results.send(None).is_err() {
@@ -1397,6 +1412,16 @@ mod tests {
         let (actions_tx, actions_rx) = mpsc::channel();
         let (results_tx, results_rx) = mpsc::channel();
         let worker = thread::spawn(move || background_worker(manager, actions_rx, results_tx));
+        let cached = results_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cached.inventory.repos.values().map(Vec::len).sum::<usize>(),
+            1
+        );
+        assert_eq!(cached.changed, 0);
         assert!(
             results_rx
                 .recv_timeout(Duration::from_secs(5))
