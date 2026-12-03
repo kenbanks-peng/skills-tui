@@ -31,6 +31,7 @@ const MUTED: Color = Color::Rgb(127, 132, 156);
 const BORDER: Color = Color::Rgb(88, 91, 112);
 const LAVENDER: Color = Color::Rgb(180, 190, 254);
 const GREEN: Color = Color::Rgb(166, 227, 161);
+const RED: Color = Color::Rgb(243, 139, 168);
 const YELLOW: Color = Color::Rgb(249, 226, 175);
 const SAPPHIRE: Color = Color::Rgb(116, 199, 236);
 const BASE: Color = Color::Rgb(30, 30, 46);
@@ -492,28 +493,38 @@ impl App {
                 } else {
                     "Synchronizing skills in background..."
                 })
-        } else if self.status.starts_with("Synchronized.")
-            && self.snapshot.inventory.warnings.is_empty()
-        {
-            ""
         } else {
             &self.status
         };
-        frame.render_widget(
-            Paragraph::new(format!("{message}  e: diagnostics"))
-                .style(Style::default().fg(if self.snapshot.errors.is_empty() {
-                    MUTED
-                } else {
-                    Color::LightRed
-                }))
-                .wrap(Wrap { trim: false }),
-            Rect::new(
-                footer.x + 2,
-                footer.y + 4,
-                footer.width.saturating_sub(4),
-                1,
-            ),
+        // Keep operation feedback separate from the diagnostics action, just
+        // like the labeled shortcuts above it. Reserve the action's width so
+        // long progress messages cannot push warning/error counts off screen.
+        let text_field =
+            self.focus == Focus::Search || (self.service == 2 && self.focus == Focus::Query);
+        let indicator = self.diagnostics.indicator(!text_field);
+        let status_area = Rect::new(
+            footer.x + 2,
+            footer.y + 4,
+            footer.width.saturating_sub(4),
+            1,
         );
+        let slots = Layout::horizontal([
+            Constraint::Min(0),
+            Constraint::Length(indicator.width() as u16),
+        ])
+        .spacing(3)
+        .split(status_area);
+        frame.render_widget(
+            Paragraph::new(message).style(Style::default().fg(if self.busy {
+                SAPPHIRE
+            } else if self.diagnostics.has_errors() {
+                RED
+            } else {
+                MUTED
+            })),
+            slots[0],
+        );
+        frame.render_widget(Paragraph::new(indicator), slots[1]);
         if self.diagnostics.open {
             self.diagnostics.draw(frame);
         }
@@ -527,35 +538,19 @@ impl App {
                 self.status = if snapshot.errors.is_empty() {
                     if let Some((name, scope)) = self.installing.take() {
                         format!("Installed {name} in {}.", scope.label())
-                    } else if self.refreshing {
-                        if snapshot.changed == 0 {
-                            "Skills are up to date.".into()
-                        } else {
-                            format!(
-                                "Updated and synchronized. {} Skill Instances changed.",
-                                snapshot.changed
-                            )
-                        }
+                    } else if snapshot.changed == 0 {
+                        "Skills are up to date.".into()
                     } else {
                         format!(
-                            "Synchronized. {} Skill Instances changed.",
-                            snapshot.changed
+                            "Synchronized · {} Skill Instance{} changed.",
+                            snapshot.changed,
+                            if snapshot.changed == 1 { "" } else { "s" }
                         )
                     }
                 } else {
                     self.installing = None;
-                    format!(
-                        "{} errors, {} warnings. Press e outside text fields for details.",
-                        snapshot.errors.len(),
-                        snapshot.inventory.warnings.len()
-                    )
+                    "Synchronization incomplete.".into()
                 };
-                if snapshot.errors.is_empty() && !snapshot.inventory.warnings.is_empty() {
-                    self.status.push_str(&format!(
-                        " {} warnings. Press e outside text fields for details.",
-                        snapshot.inventory.warnings.len()
-                    ));
-                }
                 self.diagnostics.update(&snapshot);
                 self.installed = model.installed;
                 self.snapshot = snapshot;
@@ -569,7 +564,7 @@ impl App {
             Err(error) => {
                 self.installing = None;
                 self.diagnostics.failure(format!("{error:#}"));
-                self.status = "Operation failed. Press e outside text fields for details.".into();
+                self.status = "Operation failed.".into();
             }
         }
         self.refreshing = false;
@@ -1230,7 +1225,7 @@ mod tests {
     fn reference_layout_has_compact_labels_and_footer() {
         let (_temp, mut app) = app();
         app.busy = false;
-        app.status = "Synchronized. 0 Skill Instances changed.".into();
+        app.status = "Skills are up to date.".into();
         let mut terminal = Terminal::new(TestBackend::new(206, 46)).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
         let buffer = terminal.backend().buffer();
@@ -1245,7 +1240,7 @@ mod tests {
         ] {
             assert!(text.contains(label), "missing {label}");
         }
-        assert!(!text.contains("Synchronized."));
+        assert!(text.contains("Skills are up to date."));
         assert!(!text.contains("Updates"));
         assert_eq!(buffer[(0, 0)].symbol(), "╔");
         assert_eq!(buffer[(29, 0)].symbol(), "╭");
@@ -1289,7 +1284,7 @@ mod tests {
         let (_temp, mut app) = app();
         for busy in [false, true] {
             app.busy = busy;
-            app.status = "Synchronized. 0 Skill Instances changed.".into();
+            app.status = "Skills are up to date.".into();
             let mut terminal = Terminal::new(TestBackend::new(206, 46)).unwrap();
             terminal.draw(|f| app.draw(f)).unwrap();
             let buffer = terminal.backend().buffer();
@@ -1575,6 +1570,96 @@ mod tests {
     }
 
     #[test]
+    fn sync_feedback_is_compact_and_counts_are_separate() {
+        let (_temp, mut app) = app();
+        let mut snapshot = app.snapshot.clone();
+        snapshot
+            .inventory
+            .warnings
+            .push("Invalid front matter".into());
+        app.apply_result(Ok(ReadModel::build(&app.locations, snapshot.clone())));
+        assert_eq!(app.status, "Skills are up to date.");
+        for width in [80, 100, 206] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let footer: String = (0..width).map(|x| buffer[(x, 22)].symbol()).collect();
+            assert!(footer.contains("Skills are up to date."));
+            assert!(footer.contains("Diagnostics: e · 1 warning"));
+            assert_eq!(footer.matches("Diagnostics").count(), 1);
+            for unwanted in ["0 Skill", "1 warnings", "Press e", "0 errors"] {
+                assert!(!footer.contains(unwanted));
+            }
+            let warning_x = footer.find("1 warning").unwrap();
+            // Count terminal cells, not UTF-8 bytes (the separator is Unicode).
+            let warning_x = footer[..warning_x].chars().count() as u16;
+            assert_eq!(buffer[(warning_x, 22)].fg, YELLOW);
+        }
+        for changed in [1, 2] {
+            snapshot.changed = changed;
+            app.apply_result(Ok(ReadModel::build(&app.locations, snapshot.clone())));
+            assert_eq!(
+                app.status,
+                format!(
+                    "Synchronized · {changed} Skill Instance{} changed.",
+                    if changed == 1 { "" } else { "s" }
+                )
+            );
+            assert!(!app.status.contains("warning"));
+        }
+    }
+
+    #[test]
+    fn diagnostics_counts_stay_visible_during_progress_and_text_input() {
+        let (_temp, mut app) = app();
+        let mut snapshot = app.snapshot.clone();
+        snapshot.errors.push("Repository unavailable".into());
+        snapshot.inventory.warnings = vec!["First warning".into(), "Second warning".into()];
+        app.apply_result(Ok(ReadModel::build(&app.locations, snapshot)));
+        app.busy = true;
+        app.progress = Some(format!(
+            "Checking repositories: {}",
+            "long-name/".repeat(30)
+        ));
+        for (service, focus, shortcut) in [
+            (0, Focus::Services, true),
+            (0, Focus::Search, false),
+            (2, Focus::Query, false),
+            (2, Focus::Skills, true),
+        ] {
+            app.service = service;
+            app.focus = focus;
+            let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let footer: String = (0..80).map(|x| buffer[(x, 18)].symbol()).collect();
+            assert!(footer.contains("Checking repositories:"));
+            assert!(footer.contains("1 error · 2 warnings"));
+            assert_eq!(footer.contains("Diagnostics: e"), shortcut);
+            assert!(footer.contains("Diagnostics"));
+        }
+    }
+
+    #[test]
+    fn fatal_errors_color_the_footer_even_without_snapshot_errors() {
+        let (_temp, mut app) = app();
+        app.apply_result(Err(anyhow::anyhow!("Cannot read state")));
+        assert!(app.snapshot.errors.is_empty());
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let footer: String = (0..80).map(|x| buffer[(x, 18)].symbol()).collect();
+        assert!(footer.contains("Operation failed."));
+        assert!(footer.contains("Diagnostics: e · 1 error"));
+        assert_eq!(buffer[(2, 18)].fg, RED);
+        let snapshot = app.snapshot.clone();
+        app.apply_result(Ok(ReadModel::build(&app.locations, snapshot)));
+        let text = rendered(&mut app, 80, 20);
+        assert!(!text.contains("1 error"));
+        assert!(text.contains("Diagnostics: e"));
+    }
+
+    #[test]
     fn diagnostics_show_full_errors_scroll_and_close_without_affecting_fields() {
         let (_temp, mut app) = app();
         let mut snapshot = app.snapshot.clone();
@@ -1587,7 +1672,9 @@ mod tests {
             .warnings
             .push("LAST-WARNING: /cache/repo/broken/SKILL.md: Invalid Skill front matter".into());
         app.apply_result(Ok(ReadModel::build(&app.locations, snapshot)));
-        assert!(app.status.contains("31 errors, 1 warnings"));
+        assert_eq!(app.status, "Synchronization incomplete.");
+        let footer = rendered(&mut app, 100, 24);
+        assert!(footer.contains("31 errors · 1 warning"));
         assert!(!app.status.contains("unrelated entry"));
         app.focus = Focus::Services;
         app.filter = "keep".into();
@@ -1601,6 +1688,7 @@ mod tests {
         app.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &tx);
         let text = rendered(&mut app, 100, 24);
         assert!(text.contains("LAST-WARNING"));
+        assert!(text.contains("Latest operation · 31 errors · 1 warning"));
         assert!(text.contains("/cache/repo/broken/SKILL.md"));
         assert!(!text.contains("portable (Project Scope)"));
         app.key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), &tx);
@@ -1631,6 +1719,8 @@ mod tests {
         app.focus = Focus::Skills;
         app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE), &tx);
         assert!(app.diagnostics.open);
+        app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE), &tx);
+        assert!(!app.diagnostics.open);
     }
 
     #[test]

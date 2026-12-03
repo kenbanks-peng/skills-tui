@@ -84,9 +84,11 @@ and removes only copies with a matching ownership marker. Unchanged owned copies
 retain their file identities and timestamps during synchronization.
 
 Previews load in the background and are cached; installed rows and visibility are
-captured per synchronization. Press `r` to pick up external edits. Open
-**Diagnostics** with `e` outside text fields for full errors and warnings;
-use arrows, Page Up/Page Down, or Home/End to scroll and Esc to close.
+captured per synchronization. Press `r` to pick up external edits. The footer
+keeps sync feedback separate from **Diagnostics**, with yellow warning counts
+and red error counts. Press `e` outside text fields for full details; use arrows,
+Page Up/Page Down, or Home/End to scroll and Esc or `e` to close. The shortcut
+hint is hidden while typing in the filter or Find query.
 See [selection and synchronization](docs/skill-link-reconciliation.md).
 
 ## Keys

@@ -78,7 +78,10 @@ incorporate external edits; there is no filesystem watcher.
 Press **e** outside text fields to open diagnostics. The panel
 retains the full errors and warnings from the latest operation, including
 repository sources and available agent/scope/path context. Use Up/Down,
-Page Up/Page Down, or Home/End to scroll. Esc closes the panel without quitting
-or clearing the filter. The status line shows a summary rather than concatenating
-all failures. Fatal operation failures are retained alongside the last snapshot's
-diagnostics until a new snapshot arrives.
+Page Up/Page Down, or Home/End to scroll. Esc or `e` closes the panel without
+quitting or clearing the filter. The summary remains visible while details scroll.
+The footer separates operation feedback from a right-aligned Diagnostics action
+and severity-colored counts, omitting zero counts and using singular labels for
+one error or warning. The `e` hint is hidden in text fields, where it types normally.
+Fatal operation failures are included in the error count and retained alongside
+the last snapshot's diagnostics until a new snapshot arrives.

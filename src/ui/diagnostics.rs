@@ -1,19 +1,24 @@
-//! Full operation errors and repository warnings, independent of the status line.
-use super::{BASE, MUTED, TEXT, panel};
+//! Full operation errors and repository warnings, with a shared footer summary.
+use super::{BASE, GREEN, MUTED, RED, SAPPHIRE, TEXT, YELLOW, panel};
 use crate::manager::Snapshot;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Constraint, Layout, Rect},
     style::Style,
-    text::Line,
+    text::{Line, Span},
     widgets::{Clear, Paragraph},
 };
+
+struct Entry {
+    error: bool,
+    message: String,
+}
 
 #[derive(Default)]
 pub(super) struct Diagnostics {
     pub open: bool,
-    entries: Vec<String>,
+    entries: Vec<Entry>,
     scroll: u16,
 }
 impl Diagnostics {
@@ -21,24 +26,59 @@ impl Diagnostics {
         self.entries = snapshot
             .errors
             .iter()
-            .map(|e| format!("ERROR: {e}"))
-            .chain(
-                snapshot
-                    .inventory
-                    .warnings
-                    .iter()
-                    .map(|w| format!("WARNING: {w}")),
-            )
+            .map(|message| Entry {
+                error: true,
+                message: message.clone(),
+            })
+            .chain(snapshot.inventory.warnings.iter().map(|message| Entry {
+                error: false,
+                message: message.clone(),
+            }))
             .collect();
         self.scroll = 0;
     }
     pub fn failure(&mut self, message: String) {
-        self.entries.push(format!("ERROR: {message}"));
+        self.entries.push(Entry {
+            error: true,
+            message,
+        });
         self.scroll = 0;
+    }
+    pub fn has_errors(&self) -> bool {
+        self.entries.iter().any(|entry| entry.error)
+    }
+    fn summary(&self) -> Line<'static> {
+        let errors = self.entries.iter().filter(|entry| entry.error).count();
+        let warnings = self.entries.len() - errors;
+        let mut spans = Vec::new();
+        for (count, label, color) in [(errors, "error", RED), (warnings, "warning", YELLOW)] {
+            if count > 0 {
+                if !spans.is_empty() {
+                    spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
+                }
+                spans.push(Span::styled(
+                    format!("{count} {label}{}", if count == 1 { "" } else { "s" }),
+                    Style::default().fg(color),
+                ));
+            }
+        }
+        Line::from(spans)
+    }
+    pub fn indicator(&self, shortcut: bool) -> Line<'static> {
+        let mut spans = vec![Span::styled("Diagnostics", Style::default().fg(SAPPHIRE))];
+        if shortcut {
+            spans.push(Span::styled(": ", Style::default().fg(SAPPHIRE)));
+            spans.push(Span::styled("e", Style::default().fg(MUTED)));
+        }
+        if !self.entries.is_empty() {
+            spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
+            spans.extend(self.summary().spans);
+        }
+        Line::from(spans)
     }
     pub fn key(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Esc | KeyCode::Char('d') => self.open = false,
+            KeyCode::Esc | KeyCode::Char('e') => self.open = false,
             KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
             KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(10),
@@ -56,42 +96,52 @@ impl Diagnostics {
             area.width.saturating_sub(4),
             area.height.saturating_sub(2),
         );
-        let block = panel("Diagnostics · ↑/↓ PgUp/PgDn Home/End · Esc: close", true)
+        let block = panel("Diagnostics", true)
+            .title_bottom(Line::styled(
+                " ↑/↓ Scroll · PgUp/PgDn · Home/End · Esc Close ",
+                Style::default().fg(MUTED),
+            ))
             .style(Style::default().bg(BASE).fg(TEXT));
         let inner = block.inner(area);
-        let mut lines = vec![
-            Line::styled(
-                "Latest operation: repository errors include their source; deployment errors include agent, scope and path.",
-                Style::default().fg(MUTED),
-            ),
-            Line::default(),
-        ];
-        if self.entries.is_empty() {
-            lines.push(Line::raw("No errors or warnings."));
+        let sections = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).split(inner);
+        frame.render_widget(Clear, area);
+        frame.render_widget(block, area);
+        let summary = if self.entries.is_empty() {
+            Line::styled("No errors or warnings.", Style::default().fg(GREEN))
         } else {
-            for entry in &self.entries {
-                lines.extend(entry.lines().map(|line| Line::raw(line.to_owned())));
-                lines.push(Line::default());
+            let mut spans = vec![Span::styled(
+                "Latest operation · ",
+                Style::default().fg(MUTED),
+            )];
+            spans.extend(self.summary().spans);
+            Line::from(spans)
+        };
+        frame.render_widget(Paragraph::new(summary), sections[0]);
+
+        // Pre-wrap to clamp scrolling to the rendered height, keeping severity
+        // labels styled and the summary visible while the details scroll.
+        let mut lines = Vec::new();
+        for entry in &self.entries {
+            lines.push(Line::styled(
+                if entry.error { "Error" } else { "Warning" },
+                Style::default()
+                    .fg(if entry.error { RED } else { YELLOW })
+                    .bold(),
+            ));
+            for line in entry.message.lines() {
+                lines.extend(
+                    textwrap::wrap(line, sections[1].width.max(1) as usize)
+                        .into_iter()
+                        .map(|line| Line::raw(line.into_owned())),
+                );
             }
+            lines.push(Line::default());
         }
-        // Pre-wrap so scrolling can clamp to the real rendered line count
-        // without relying on ratatui's unstable rendered-line-info API.
-        let lines = lines
-            .iter()
-            .flat_map(|line| {
-                textwrap::wrap(&line.to_string(), inner.width.max(1) as usize)
-                    .into_iter()
-                    .map(|line| Line::raw(line.into_owned()))
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
         let max = lines
             .len()
-            .saturating_sub(inner.height as usize)
+            .saturating_sub(sections[1].height as usize)
             .min(u16::MAX as usize) as u16;
-        let paragraph = Paragraph::new(lines);
         self.scroll = self.scroll.min(max);
-        frame.render_widget(Clear, area);
-        frame.render_widget(paragraph.scroll((self.scroll, 0)).block(block), area);
+        frame.render_widget(Paragraph::new(lines).scroll((self.scroll, 0)), sections[1]);
     }
 }
