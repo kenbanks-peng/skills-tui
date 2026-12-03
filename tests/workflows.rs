@@ -728,3 +728,66 @@ fn incomplete_discovery_removes_unchecked_skills() {
     );
     assert!(!f.shared(Scope::User, "broken").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn unchanged_owned_copies_preserve_identity_and_changed_content_is_replaced() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let f = Fixture::new();
+    f.configure("[[custom-agents]]\nname='portable'\nlocal='.portable/skills'\nglobal='~/.portable/skills'\nmode='copy'\n");
+    let config = Config::load(&f.locations.config).unwrap();
+    let source = f.shared(Scope::User, "alpha");
+    skill(&source, "alpha");
+    let target = f.locations.home.join(".portable/skills/alpha");
+    let sync = || {
+        let errors = deployment::synchronize(&config, &BTreeSet::new(), &f.locations);
+        assert!(errors.is_empty(), "{errors:?}");
+    };
+    sync();
+    let before = [
+        target.clone(),
+        target.join("SKILL.md"),
+        target.join(".skills-tui-copy.json"),
+    ]
+    .map(|path| fs::metadata(path).unwrap());
+    sync();
+    for (path, before) in [
+        target.clone(),
+        target.join("SKILL.md"),
+        target.join(".skills-tui-copy.json"),
+    ]
+    .iter()
+    .zip(&before)
+    {
+        let after = fs::metadata(path).unwrap();
+        assert_eq!(before.ino(), after.ino());
+        assert_eq!(before.mtime(), after.mtime());
+        assert_eq!(before.mtime_nsec(), after.mtime_nsec());
+    }
+    fs::write(source.join("SKILL.md"), "# Updated content").unwrap();
+    sync();
+    assert_eq!(
+        fs::read_to_string(target.join("SKILL.md")).unwrap(),
+        "# Updated content"
+    );
+    fs::set_permissions(source.join("SKILL.md"), fs::Permissions::from_mode(0o755)).unwrap();
+    sync();
+    assert_eq!(
+        fs::metadata(target.join("SKILL.md"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+    // A matching, valid marker with different bytes is normalized exactly once.
+    let marker = target.join(".skills-tui-copy.json");
+    let canonical_marker = fs::read(&marker).unwrap();
+    let ownership: serde_json::Value = serde_json::from_slice(&canonical_marker).unwrap();
+    fs::write(&marker, serde_json::to_string_pretty(&ownership).unwrap()).unwrap();
+    sync();
+    assert_eq!(fs::read(&marker).unwrap(), canonical_marker);
+    let before = fs::metadata(&marker).unwrap();
+    sync();
+    assert_eq!(before.ino(), fs::metadata(&marker).unwrap().ino());
+}

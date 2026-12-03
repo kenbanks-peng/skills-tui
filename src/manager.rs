@@ -59,6 +59,13 @@ impl Manager {
         })
     }
     pub fn run(&mut self, action: Action) -> Result<Snapshot> {
+        self.run_with_progress(action, |_| {})
+    }
+    pub fn run_with_progress(
+        &mut self,
+        action: Action,
+        progress: impl FnMut(repository::Progress),
+    ) -> Result<Snapshot> {
         let original = fs::read(&self.locations.config)?;
         let mut config = Config::load(&self.locations.config)?;
         let new_repository = if let Action::Install { repo, name, .. } = &action {
@@ -76,11 +83,12 @@ impl Manager {
         let mut selections = Selections::load(&self.locations)?;
         let mut disabled = state::load_disabled(&self.locations)?;
         let force = matches!(action, Action::Update(_) | Action::Refresh);
-        let inventory = repository::inventory(
+        let inventory = repository::inventory_with_progress(
             &self.locations,
             &config.repos,
             config.cache_expiry_hours,
             force,
+            progress,
         );
         ensure!(
             fs::read(&self.locations.config)? == original,
@@ -88,10 +96,11 @@ impl Manager {
         );
         if let Action::Install { repo, name, .. } = &action {
             ensure!(
-                inventory
-                    .repos
-                    .get(repo)
-                    .is_some_and(|skills| skills.iter().any(|skill| skill.name == *name)),
+                !inventory.stale.contains(repo)
+                    && inventory
+                        .repos
+                        .get(repo)
+                        .is_some_and(|skills| skills.iter().any(|skill| skill.name == *name)),
                 "Cannot install {name}: repository check failed or Skill is absent. {}",
                 inventory
                     .errors
@@ -123,10 +132,11 @@ impl Manager {
             } else {
                 ensure!(config.repos.contains(repo), "Repository is not configured");
                 ensure!(
-                    inventory
-                        .repos
-                        .get(repo)
-                        .is_some_and(|skills| skills.iter().any(|s| s.name == *name)),
+                    !inventory.stale.contains(repo)
+                        && inventory
+                            .repos
+                            .get(repo)
+                            .is_some_and(|skills| skills.iter().any(|s| s.name == *name)),
                     "Skill is not in the current repository inventory"
                 );
                 ensure!(
@@ -216,6 +226,10 @@ impl Manager {
                 }
             }
             for selection in selected {
+                // Stale inventory is for browsing, not installation or updates.
+                if inventory.stale.contains(&selection.repo) {
+                    continue;
+                }
                 let Some(skill) = inventory
                     .repos
                     .get(&selection.repo)

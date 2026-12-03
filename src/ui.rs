@@ -1,8 +1,10 @@
+mod diagnostics;
 mod find;
+mod preview;
+mod read_model;
 
 use crate::{
     config::{Config, Locations, Scope},
-    deployment, files,
     manager::{Action, Manager, Snapshot},
     repository::Skill,
     state::{self, Selections},
@@ -19,7 +21,8 @@ use ratatui::{
         Row as TableRow, Table, TableState, Wrap,
     },
 };
-use std::{fs, io::IsTerminal, sync::mpsc, thread, time::Duration};
+use read_model::ReadModel;
+use std::{collections::BTreeSet, io::IsTerminal, sync::mpsc, thread, time::Duration};
 
 const SERVICES: [&str; 3] = ["View by repo", "View by skill", "Find"];
 const ACCENT: Color = Color::Rgb(203, 166, 247);
@@ -47,6 +50,7 @@ struct Row {
     name: String,
     path: std::path::PathBuf,
     description: String,
+    visible: BTreeSet<String>,
 }
 pub struct App {
     locations: Locations,
@@ -64,6 +68,10 @@ pub struct App {
     status: String,
     find: find::Find,
     installing: Option<(String, Scope)>,
+    installed: [Vec<Row>; 2],
+    preview: preview::Preview,
+    diagnostics: diagnostics::Diagnostics,
+    progress: Option<String>,
 }
 impl App {
     fn new(locations: Locations) -> Result<Self> {
@@ -91,34 +99,16 @@ impl App {
             status: "Synchronizing skills in background...".into(),
             find: find::Find::default(),
             installing: None,
+            installed: Default::default(),
+            preview: Default::default(),
+            diagnostics: Default::default(),
+            progress: None,
         })
     }
     fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         if self.service == 1 {
-            if let Ok(paths) = files::entries(&self.locations.shared(self.scope)) {
-                for path in paths {
-                    if !path.join("SKILL.md").is_file() {
-                        continue;
-                    }
-                    let Ok(name) = files::name(&path) else {
-                        continue;
-                    };
-                    let repo = self
-                        .snapshot
-                        .selections
-                        .get(self.scope, &self.locations.project)
-                        .and_then(|s| s.iter().find(|s| s.name == name))
-                        .map(|s| s.repo.clone())
-                        .unwrap_or_default();
-                    rows.push(Row {
-                        repo,
-                        name,
-                        path,
-                        description: String::new(),
-                    });
-                }
-            }
+            rows = self.installed[usize::from(self.scope == Scope::Project)].clone();
         } else {
             for (repo, skills) in &self.snapshot.inventory.repos {
                 if self.service == 0
@@ -137,6 +127,7 @@ impl App {
                         name: name.clone(),
                         path: path.clone(),
                         description: description.clone(),
+                        visible: BTreeSet::new(),
                     });
                 }
             }
@@ -197,6 +188,7 @@ impl App {
             _ => None,
         };
         let refreshing = matches!(action, Action::Refresh);
+        self.progress = None;
         if sender.send(action).is_ok() {
             self.refreshing = refreshing;
             self.installing = installing;
@@ -212,6 +204,13 @@ impl App {
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return true;
+        }
+        if self.diagnostics.open {
+            if key.code == KeyCode::Char('q') {
+                return true;
+            }
+            self.diagnostics.key(key);
+            return false;
         }
         match key.code {
             KeyCode::Tab | KeyCode::Right => {
@@ -281,6 +280,7 @@ impl App {
                 KeyCode::Char('g') => self.scope = self.scope.toggle(),
                 KeyCode::Char('r') => self.send(sender, Action::Refresh),
                 KeyCode::Char('q') => return true,
+                KeyCode::Char('e') => self.diagnostics.open = true,
                 _ => {}
             }
             return false;
@@ -308,6 +308,7 @@ impl App {
         }
         match key.code {
             KeyCode::Char('q') => return true,
+            KeyCode::Char('e') => self.diagnostics.open = true,
             KeyCode::Char('g') => {
                 self.scope = self.scope.toggle();
                 self.skill_index = 0;
@@ -340,7 +341,10 @@ impl App {
                 Focus::Skills if self.service == 1 => {}
                 Focus::Skills => {
                     if let Some(row) = self.rows().get(self.skill_index).cloned() {
-                        if row.repo.is_empty() {
+                        if self.snapshot.inventory.stale.contains(&row.repo) && !self.selected(&row)
+                        {
+                            self.status = "Cached skills are browse-only. Refresh this repository before selecting.".into();
+                        } else if row.repo.is_empty() {
                             self.status =
                                 "This Skill Instance has no saved repository selection.".into();
                         } else {
@@ -394,7 +398,7 @@ impl App {
         }
         self.preview_scroll = 0;
     }
-    fn draw(&self, frame: &mut Frame) {
+    fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
         frame.render_widget(
             Block::default().style(Style::default().bg(BASE).fg(TEXT)),
@@ -480,11 +484,14 @@ impl App {
             .as_ref()
             .map(|(name, scope)| format!("Installing {name} in {}…", scope.label()));
         let message = if self.busy {
-            installing_message.as_deref().unwrap_or(if self.refreshing {
-                "Synchronizing and checking for updates..."
-            } else {
-                "Synchronizing skills in background..."
-            })
+            self.progress
+                .as_deref()
+                .or(installing_message.as_deref())
+                .unwrap_or(if self.refreshing {
+                    "Synchronizing and checking for updates..."
+                } else {
+                    "Synchronizing skills in background..."
+                })
         } else if self.status.starts_with("Synchronized.")
             && self.snapshot.inventory.warnings.is_empty()
         {
@@ -493,7 +500,7 @@ impl App {
             &self.status
         };
         frame.render_widget(
-            Paragraph::new(message)
+            Paragraph::new(format!("{message}  e: diagnostics"))
                 .style(Style::default().fg(if self.snapshot.errors.is_empty() {
                     MUTED
                 } else {
@@ -507,6 +514,75 @@ impl App {
                 1,
             ),
         );
+        if self.diagnostics.open {
+            self.diagnostics.draw(frame);
+        }
+    }
+    fn apply_result(&mut self, result: Result<ReadModel>) {
+        self.busy = false;
+        self.progress = None;
+        match result {
+            Ok(model) => {
+                let snapshot = model.snapshot;
+                self.status = if snapshot.errors.is_empty() {
+                    if let Some((name, scope)) = self.installing.take() {
+                        format!("Installed {name} in {}.", scope.label())
+                    } else if self.refreshing {
+                        if snapshot.changed == 0 {
+                            "Skills are up to date.".into()
+                        } else {
+                            format!(
+                                "Updated and synchronized. {} Skill Instances changed.",
+                                snapshot.changed
+                            )
+                        }
+                    } else {
+                        format!(
+                            "Synchronized. {} Skill Instances changed.",
+                            snapshot.changed
+                        )
+                    }
+                } else {
+                    self.installing = None;
+                    format!(
+                        "{} errors, {} warnings. Press e outside text fields for details.",
+                        snapshot.errors.len(),
+                        snapshot.inventory.warnings.len()
+                    )
+                };
+                if snapshot.errors.is_empty() && !snapshot.inventory.warnings.is_empty() {
+                    self.status.push_str(&format!(
+                        " {} warnings. Press e outside text fields for details.",
+                        snapshot.inventory.warnings.len()
+                    ));
+                }
+                self.diagnostics.update(&snapshot);
+                self.installed = model.installed;
+                self.snapshot = snapshot;
+                self.preview.invalidate();
+                self.repo_index = self
+                    .repo_index
+                    .min(self.snapshot.config.repos.len().saturating_sub(1));
+                self.skill_index = self.skill_index.min(self.rows().len().saturating_sub(1));
+                self.setting_index = self.setting_index.min(self.snapshot.config.agents.len());
+            }
+            Err(error) => {
+                self.installing = None;
+                self.diagnostics.failure(format!("{error:#}"));
+                self.status = "Operation failed. Press e outside text fields for details.".into();
+            }
+        }
+        self.refreshing = false;
+    }
+    fn prepare_preview(&mut self) {
+        let path = (self.service == 0)
+            .then(|| {
+                self.rows()
+                    .get(self.skill_index)
+                    .map(|row| row.path.join("SKILL.md"))
+            })
+            .flatten();
+        self.preview.poll(path.as_deref());
     }
     fn draw_settings(&self, frame: &mut Frame, area: Rect) {
         let block = panel("Settings", self.focus == Focus::Settings);
@@ -628,13 +704,7 @@ impl App {
             .map(|row| {
                 let mut cells = vec![Cell::from(row.name.clone())];
                 cells.extend(agents.iter().map(|agent| {
-                    let visible = deployment::visible(
-                        agent,
-                        &self.snapshot.config,
-                        &self.locations,
-                        self.scope,
-                        &row.name,
-                    );
+                    let visible = row.visible.contains(&agent.name);
                     Cell::from(
                         Line::from(if visible { "✓" } else { "·" }).alignment(Alignment::Center),
                     )
@@ -701,7 +771,18 @@ impl App {
                 frame,
                 parts[0],
                 "Repositories",
-                self.snapshot.config.repos.clone(),
+                self.snapshot
+                    .config
+                    .repos
+                    .iter()
+                    .map(|repo| {
+                        if self.snapshot.inventory.stale.contains(repo) {
+                            format!("{repo} [stale]")
+                        } else {
+                            repo.clone()
+                        }
+                    })
+                    .collect(),
                 self.repo_index,
                 self.focus == Focus::Repos,
             );
@@ -721,10 +802,18 @@ impl App {
                 )
             })
             .collect();
+        let stale = self
+            .snapshot
+            .config
+            .repos
+            .get(self.repo_index)
+            .is_some_and(|repo| self.snapshot.inventory.stale.contains(repo));
         render_list(
             frame,
             parts[offset],
-            if self.service == 1 {
+            if stale {
+                "Skills · stale cache (browse only)"
+            } else if self.service == 1 {
                 "Installed skills"
             } else {
                 "Skills (Space to select)"
@@ -737,12 +826,11 @@ impl App {
             return;
         }
         let preview = if let Some(row) = rows.get(self.skill_index) {
-            let text = fs::read_to_string(row.path.join("SKILL.md"));
-            preview_lines(
-                &row.name,
-                &row.path.join("SKILL.md").display().to_string(),
-                text.as_deref().ok(),
-            )
+            let path = row.path.join("SKILL.md");
+            match self.preview.get(&path) {
+                Some(content) => preview_lines(&row.name, &path.display().to_string(), content),
+                None => vec![Line::styled("Loading preview…", Style::default().fg(MUTED))],
+            }
         } else {
             vec![Line::styled(
                 if self.busy {
@@ -988,12 +1076,18 @@ fn draw_footer(frame: &mut Frame, area: Rect, service: usize, focus: Focus) {
         help,
     );
 }
+enum WorkerEvent {
+    Started,
+    Progress(crate::repository::Progress),
+    Snapshot(Box<Result<ReadModel>>),
+}
+
 // The first refresh runs only after terminal initialization. Afterward the
 // worker sleeps until an explicit User action; there is no periodic timer.
 fn background_worker(
     mut manager: Manager,
     actions: mpsc::Receiver<Action>,
-    results: mpsc::Sender<Option<Result<Snapshot>>>,
+    results: mpsc::Sender<WorkerEvent>,
 ) {
     // Publish a read-only local snapshot before any network or deployment work.
     let cached = (|| -> Result<Snapshot> {
@@ -1007,15 +1101,27 @@ fn background_worker(
             changed: 0,
         })
     })();
-    if results.send(Some(cached)).is_err() {
+    let cached = cached.map(|snapshot| ReadModel::build(&manager.locations, snapshot));
+    if results
+        .send(WorkerEvent::Snapshot(Box::new(cached)))
+        .is_err()
+    {
         return;
     }
     let mut next = Action::Refresh;
     loop {
-        if results.send(None).is_err() {
+        if results.send(WorkerEvent::Started).is_err() {
             break;
         }
-        if results.send(Some(manager.run(next))).is_err() {
+        let result = manager
+            .run_with_progress(next, |progress| {
+                let _ = results.send(WorkerEvent::Progress(progress));
+            })
+            .map(|snapshot| ReadModel::build(&manager.locations, snapshot));
+        if results
+            .send(WorkerEvent::Snapshot(Box::new(result)))
+            .is_err()
+        {
             break;
         }
         next = match actions.recv() {
@@ -1031,62 +1137,38 @@ pub fn run(manager: Manager) -> Result<()> {
     );
     let mut app = App::new(manager.locations.clone())?;
     let (actions_tx, actions_rx) = mpsc::channel();
-    let (results_tx, results_rx) = mpsc::channel::<Option<Result<Snapshot>>>();
+    let (results_tx, results_rx) = mpsc::channel::<WorkerEvent>();
     // The terminal is initialized before repository discovery starts.
     let mut terminal = ratatui::try_init()?;
     thread::spawn(move || background_worker(manager, actions_rx, results_tx));
     let result = (|| -> Result<()> {
         loop {
-            while let Ok(result) = results_rx.try_recv() {
-                let Some(result) = result else {
-                    app.busy = true;
-                    continue;
-                };
-                app.busy = false;
-                match result {
-                    Ok(snapshot) => {
-                        app.status = if snapshot.errors.is_empty() {
-                            if let Some((name, scope)) = app.installing.take() {
-                                format!("Installed {name} in {}.", scope.label())
-                            } else if app.refreshing {
-                                if snapshot.changed == 0 {
-                                    "Skills are up to date.".into()
-                                } else {
-                                    format!(
-                                        "Updated and synchronized. {} Skill Instances changed.",
-                                        snapshot.changed
-                                    )
-                                }
-                            } else {
-                                format!(
-                                    "Synchronized. {} Skill Instances changed.",
-                                    snapshot.changed
-                                )
-                            }
+            while let Ok(event) = results_rx.try_recv() {
+                match event {
+                    WorkerEvent::Started => {
+                        app.busy = true;
+                        app.progress = None;
+                    }
+                    WorkerEvent::Progress(progress) => {
+                        app.progress = Some(if progress.completed == progress.total {
+                            "Repository checks complete. Synchronizing skill instances…".into()
                         } else {
-                            app.installing = None;
-                            snapshot.errors.join(" | ")
-                        };
-                        if !snapshot.inventory.warnings.is_empty() {
-                            app.status.push_str(" | Warning: ");
-                            app.status
-                                .push_str(&snapshot.inventory.warnings.join(" | "));
-                        }
-                        app.snapshot = snapshot;
-                        app.repo_index = app
-                            .repo_index
-                            .min(app.snapshot.config.repos.len().saturating_sub(1));
-                        app.skill_index = app.skill_index.min(app.rows().len().saturating_sub(1));
-                        app.setting_index = app.setting_index.min(app.snapshot.config.agents.len());
+                            format!(
+                                "Checking repositories: {}/{} complete{}",
+                                progress.completed,
+                                progress.total,
+                                progress
+                                    .repo
+                                    .map(|repo| format!(" · checked {repo}"))
+                                    .unwrap_or_default()
+                            )
+                        });
                     }
-                    Err(error) => {
-                        app.installing = None;
-                        app.status = format!("{error:#}");
-                    }
+                    WorkerEvent::Snapshot(result) => app.apply_result(*result),
                 }
-                app.refreshing = false;
             }
             app.find.poll();
+            app.prepare_preview();
             terminal.draw(|f| app.draw(f))?;
             if event::poll(Duration::from_millis(100))?
                 && let Event::Key(key) = event::read()?
@@ -1105,6 +1187,7 @@ pub fn run(manager: Manager) -> Result<()> {
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+    use std::fs;
     fn app() -> (tempfile::TempDir, App) {
         let temp = tempfile::tempdir().unwrap();
         let locations = Locations::new(temp.path().join("home"), temp.path().join("project"));
@@ -1113,7 +1196,7 @@ mod tests {
     }
     #[test]
     fn narrow_terminal_shows_size_message() {
-        let (_temp, app) = app();
+        let (_temp, mut app) = app();
         let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
         let text: String = terminal
@@ -1291,7 +1374,7 @@ mod tests {
 
     #[test]
     fn footer_logo_matches_typescript_tiny_font() {
-        let (_temp, app) = app();
+        let (_temp, mut app) = app();
         let mut terminal = Terminal::new(TestBackend::new(206, 46)).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
         let buffer = terminal.backend().buffer();
@@ -1310,6 +1393,7 @@ mod tests {
         let path = app.locations.shared(Scope::User).join("example");
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("SKILL.md"), "# Example").unwrap();
+        app.installed = ReadModel::build(&app.locations, app.snapshot.clone()).installed;
         let mut terminal = Terminal::new(TestBackend::new(206, 46)).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
         let buffer = terminal.backend().buffer();
@@ -1412,28 +1496,29 @@ mod tests {
         let (actions_tx, actions_rx) = mpsc::channel();
         let (results_tx, results_rx) = mpsc::channel();
         let worker = thread::spawn(move || background_worker(manager, actions_rx, results_tx));
-        let cached = results_rx
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        fn snapshot(rx: &mpsc::Receiver<WorkerEvent>) -> Snapshot {
+            loop {
+                match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                    WorkerEvent::Snapshot(result) => return result.unwrap().snapshot,
+                    WorkerEvent::Progress(progress) => {
+                        assert!(progress.completed <= progress.total)
+                    }
+                    WorkerEvent::Started => panic!("Unexpected operation start"),
+                }
+            }
+        }
+        let cached = snapshot(&results_rx);
         assert_eq!(
             cached.inventory.repos.values().map(Vec::len).sum::<usize>(),
             1
         );
         assert_eq!(cached.changed, 0);
-        assert!(
-            results_rx
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .is_none()
-        );
-        let snapshot = results_rx
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(snapshot.changed, 1);
+        assert!(matches!(
+            results_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            WorkerEvent::Started
+        ));
+        let updated = snapshot(&results_rx);
+        assert_eq!(updated.changed, 1);
         assert_eq!(
             fs::read_to_string(installed.join("SKILL.md")).unwrap(),
             "# New content"
@@ -1443,21 +1528,11 @@ mod tests {
             Err(mpsc::TryRecvError::Empty)
         ));
         actions_tx.send(Action::Refresh).unwrap();
-        assert!(
-            results_rx
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            results_rx
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .unwrap()
-                .unwrap()
-                .changed,
-            0
-        );
+        assert!(matches!(
+            results_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            WorkerEvent::Started
+        ));
+        assert_eq!(snapshot(&results_rx).changed, 0);
         drop(actions_tx);
         worker.join().unwrap();
         assert!(matches!(
@@ -1486,5 +1561,148 @@ mod tests {
         assert_eq!(app.filter, "gqr");
         assert_eq!(app.scope, Scope::User);
         assert!(rx.try_recv().is_err());
+    }
+    fn rendered(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn diagnostics_show_full_errors_scroll_and_close_without_affecting_fields() {
+        let (_temp, mut app) = app();
+        let mut snapshot = app.snapshot.clone();
+        snapshot.errors = vec!["portable (Project Scope): /project/.portable/skills/alpha: unrelated entry; left unchanged".into()];
+        snapshot
+            .errors
+            .extend((0..30).map(|i| format!("org/repo-{i}: repository check failed with details")));
+        snapshot
+            .inventory
+            .warnings
+            .push("LAST-WARNING: /cache/repo/broken/SKILL.md: Invalid Skill front matter".into());
+        app.apply_result(Ok(ReadModel::build(&app.locations, snapshot)));
+        assert!(app.status.contains("31 errors, 1 warnings"));
+        assert!(!app.status.contains("unrelated entry"));
+        app.focus = Focus::Services;
+        app.filter = "keep".into();
+        let (tx, rx) = mpsc::channel();
+        assert!(!app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE), &tx));
+        let text = rendered(&mut app, 100, 24);
+        assert!(text.contains("Diagnostics"));
+        assert!(text.contains("portable (Project Scope)"));
+        assert!(text.contains("/project/.portable/skills/alpha"));
+        assert!(!text.contains("LAST-WARNING"));
+        app.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &tx);
+        let text = rendered(&mut app, 100, 24);
+        assert!(text.contains("LAST-WARNING"));
+        assert!(text.contains("/cache/repo/broken/SKILL.md"));
+        assert!(!text.contains("portable (Project Scope)"));
+        app.key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), &tx);
+        assert!(rendered(&mut app, 80, 20).contains("portable (Project Scope)"));
+        for key in [
+            KeyCode::PageDown,
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::PageUp,
+        ] {
+            assert!(!app.key(KeyEvent::new(key, KeyModifiers::NONE), &tx));
+            rendered(&mut app, 100, 24);
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(!app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &tx));
+        assert!(!app.diagnostics.open);
+        assert_eq!(app.filter, "keep");
+        app.focus = Focus::Search;
+        app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE), &tx);
+        assert!(!app.diagnostics.open);
+        assert_eq!(app.filter, "keepe");
+        app.service = 2;
+        app.focus = Focus::Query;
+        app.find.query = "keep".into();
+        app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE), &tx);
+        assert!(!app.diagnostics.open);
+        assert_eq!(app.find.query, "keepe");
+        app.focus = Focus::Skills;
+        app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE), &tx);
+        assert!(app.diagnostics.open);
+    }
+
+    #[test]
+    fn old_diagnostics_shortcuts_do_not_open_the_panel() {
+        let (_temp, mut app) = app();
+        let (tx, _rx) = mpsc::channel();
+        for (service, focus) in [(0, Focus::Services), (2, Focus::Skills)] {
+            app.service = service;
+            app.focus = focus;
+            for key in [KeyCode::Char('d'), KeyCode::F(2)] {
+                assert!(!app.key(KeyEvent::new(key, KeyModifiers::NONE), &tx));
+                assert!(!app.diagnostics.open);
+            }
+        }
+    }
+
+    #[test]
+    fn diagnostics_retain_fatal_errors_and_clear_on_a_successful_snapshot() {
+        let (_temp, mut app) = app();
+        app.apply_result(Err(
+            anyhow::anyhow!("state parse failure").context("Cannot synchronize")
+        ));
+        assert!(app.status.contains("Operation failed"));
+        app.diagnostics.open = true;
+        let text = rendered(&mut app, 100, 24);
+        assert!(text.contains("Cannot synchronize: state parse failure"));
+        let snapshot = app.snapshot.clone();
+        app.apply_result(Ok(ReadModel::build(&app.locations, snapshot)));
+        let text = rendered(&mut app, 100, 24);
+        assert!(text.contains("No errors or warnings"));
+        assert!(!text.contains("state parse failure"));
+    }
+
+    #[test]
+    fn installed_rendering_uses_snapshot_data_until_next_synchronization() {
+        let (_temp, mut app) = app();
+        app.service = 1;
+        let installed = app.locations.shared(Scope::User).join("example");
+        fs::create_dir_all(&installed).unwrap();
+        fs::write(installed.join("SKILL.md"), "# Example").unwrap();
+        app.installed = ReadModel::build(&app.locations, app.snapshot.clone()).installed;
+        fs::remove_dir_all(&installed).unwrap();
+        // Drawing still shows the captured row and universal visibility, despite
+        // the files being gone. Only the next worker snapshot refreshes the view.
+        let text = rendered(&mut app, 206, 46);
+        assert!(text.contains("example"));
+        assert!(text.contains('✓'));
+        app.installed = ReadModel::build(&app.locations, app.snapshot.clone()).installed;
+        assert!(rendered(&mut app, 206, 46).contains("No skills installed"));
+    }
+
+    #[test]
+    fn stale_repository_is_labeled_and_cannot_be_newly_selected() {
+        let (_temp, mut app) = app();
+        app.busy = false;
+        app.focus = Focus::Skills;
+        app.snapshot.config.repos = vec!["org/repo".into()];
+        app.snapshot.inventory.stale.insert("org/repo".into());
+        app.snapshot.inventory.repos.insert(
+            "org/repo".into(),
+            vec![Skill {
+                name: "example".into(),
+                path: app.locations.cache.join("example"),
+                description: String::new(),
+            }],
+        );
+        let text = rendered(&mut app, 206, 46);
+        assert!(text.contains("[stale]"));
+        assert!(text.contains("browse only"));
+        let (tx, rx) = mpsc::channel();
+        app.key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE), &tx);
+        assert!(rx.try_recv().is_err());
+        assert!(app.status.contains("browse-only"));
     }
 }

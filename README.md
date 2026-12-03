@@ -24,7 +24,9 @@ Run from the project directory to manage its Project Scope. For development,
 use `cargo run`. No JavaScript runtime is required.
 
 Use `skills-tui --sync` to synchronize without opening the interface.
-Use `cargo test` to run isolated tests.
+Use `cargo test --locked` to run isolated tests. Before submitting changes, run
+`cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings`.
+CI runs these checks and the tests on Linux and macOS.
 
 ## Find
 
@@ -42,7 +44,10 @@ The first run creates `~/.config/skills-tui/config.toml`. Configure repository
 identifiers (`owner/repo`), Git URLs, or local `file:///` URLs.
 Remote repositories use cached Git checkouts; local repositories are read directly.
 The default cache expiry is 24 hours. Startup and manual refresh fetch the latest
-remote content regardless of cache age.
+remote content regardless of cache age. Up to four repositories are checked at
+once, with progress shown in the interface. Failed checks keep cached skills
+browsable, labeled **stale** and **browse only**; stale data never authorizes
+installation, updates, or automatic removal of selections.
 
 ```toml
 repos = ["anthropics/skills", "file:///path/to/skills"]
@@ -75,7 +80,13 @@ only checked Skills may remain there. Missing selections mean nothing is checked
 existing Skills are never automatically selected. Do not store independent skills there.
 
 Copy mode creates self-contained Skill Instances. It preserves unrelated entries
-and removes only copies with a matching ownership marker.
+and removes only copies with a matching ownership marker. Unchanged owned copies
+retain their file identities and timestamps during synchronization.
+
+Previews load in the background and are cached; installed rows and visibility are
+captured per synchronization. Press `r` to pick up external edits. Open
+**Diagnostics** with `e` outside text fields for full errors and warnings;
+use arrows, Page Up/Page Down, or Home/End to scroll and Esc to close.
 See [selection and synchronization](docs/skill-link-reconciliation.md).
 
 ## Keys
@@ -89,6 +100,7 @@ See [selection and synchronization](docs/skill-link-reconciliation.md).
 | / | Focus the filter, or the Find query from results |
 | Page Up, Page Down | Scroll the preview or move through Find results |
 | r | Fetch updates and synchronize both scopes outside text fields |
+| e outside text fields | Open diagnostics |
 | Esc | Clear the filter, then quit |
 | q, Ctrl+C | Quit outside text fields; Ctrl+C always quits |
 

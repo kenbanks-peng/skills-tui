@@ -179,7 +179,15 @@ fn same_tree(source: &Path, destination: &Path) -> Result<bool> {
 /// Check content and replace only changed Skill Instances. Build first to validate
 /// source links and cycles before touching any installed content.
 pub fn refresh_tree(source: &Path, destination: &Path) -> Result<bool> {
-    replace_tree_if_changed(source, destination, None, true)
+    refresh_tree_with_marker(source, destination, None)
+}
+/// Compare the fully materialized tree, including its ownership marker.
+pub fn refresh_tree_with_marker(
+    source: &Path,
+    destination: &Path,
+    marker: Option<&[u8]>,
+) -> Result<bool> {
+    replace_tree_if_changed(source, destination, marker, true)
 }
 /// Build before moving the old entry. Keep its backup if rollback fails.
 pub fn replace_tree(source: &Path, destination: &Path, marker: Option<&[u8]>) -> Result<()> {

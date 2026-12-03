@@ -196,7 +196,7 @@ fn synchronize_one(
                         version: 1,
                         source: source.clone(),
                     })?;
-                    files::replace_tree(&source, &destination, Some(&marker))?;
+                    files::refresh_tree_with_marker(&source, &destination, Some(&marker))?;
                 } else {
                     if files::exists(&destination)? {
                         ensure!(
