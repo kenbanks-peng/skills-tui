@@ -318,6 +318,101 @@ fn duplicate_names_within_a_repository_are_not_authoritative() {
     assert!(repository::discover(&f.repo).is_err());
 }
 #[test]
+fn freehand_builtin_paths_work_without_universal_discovery() {
+    let f = Fixture::new();
+    f.configure("[agents]\nenabled = ['freehand']\n");
+    let config = Config::load(&f.locations.config).unwrap();
+    let agent = &config.agents[0];
+    assert_eq!(agent.display, "Freehand");
+    assert_eq!(agent.local, ".freehand/skills/");
+    assert_eq!(agent.global, "~/.freehand/skills/");
+    assert_eq!(agent.mode, Mode::Symlink);
+    for scope in [Scope::User, Scope::Project] {
+        skill(&f.shared(scope, "alpha"), "alpha");
+    }
+    let errors = deployment::synchronize(&config, &BTreeSet::new(), &f.locations);
+    assert!(errors.is_empty(), "{errors:?}");
+    for scope in [Scope::User, Scope::Project] {
+        let destination = f.locations.agent_dir(agent, scope).join("alpha");
+        assert_eq!(
+            fs::canonicalize(destination).unwrap(),
+            fs::canonicalize(f.shared(scope, "alpha")).unwrap()
+        );
+        assert!(deployment::visible(
+            agent,
+            &config,
+            &f.locations,
+            scope,
+            "alpha"
+        ));
+    }
+}
+#[test]
+fn freehand_defaults_link_user_skills_and_discover_shared_project_skills() {
+    let f = Fixture::new();
+    fs::write(
+        &f.locations.config,
+        include_str!("../src/default-config.toml"),
+    )
+    .unwrap();
+    let mut config = Config::load(&f.locations.config).unwrap();
+    let agent = config
+        .agents
+        .iter()
+        .find(|agent| agent.name == "freehand")
+        .expect("Freehand must be enabled by default")
+        .clone();
+    config.agents = vec![agent.clone()];
+    assert!(!config.universal("freehand", Scope::User));
+    assert!(config.universal("freehand", Scope::Project));
+    for scope in [Scope::User, Scope::Project] {
+        skill(&f.shared(scope, "alpha"), "alpha");
+    }
+    // A shared user skill alone is not visible to Freehand.
+    assert!(!deployment::visible(
+        &agent,
+        &config,
+        &f.locations,
+        Scope::User,
+        "alpha"
+    ));
+    let errors = deployment::synchronize(&config, &BTreeSet::new(), &f.locations);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(
+        f.locations
+            .home
+            .join(".freehand/skills/alpha/SKILL.md")
+            .is_file()
+    );
+    assert!(!f.locations.project.join(".freehand/skills").exists());
+    for scope in [Scope::User, Scope::Project] {
+        assert!(deployment::visible(
+            &agent,
+            &config,
+            &f.locations,
+            scope,
+            "alpha"
+        ));
+    }
+    let errors =
+        deployment::synchronize(&config, &BTreeSet::from(["freehand".into()]), &f.locations);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(!deployment::visible(
+        &agent,
+        &config,
+        &f.locations,
+        Scope::User,
+        "alpha"
+    ));
+    assert!(deployment::visible(
+        &agent,
+        &config,
+        &f.locations,
+        Scope::Project,
+        "alpha"
+    ));
+}
+#[test]
 fn custom_agent_overrides_builtin_and_copy_mode_wins_over_universal() {
     let f = Fixture::new();
     f.configure("[agents]\nenabled = ['pi']\n[agents.universal]\nboth = ['pi']\n[[custom-agents]]\nname = 'pi'\nlocal = '.portable/skills'\nglobal = '~/.portable/skills'\nmode = 'copy'\n");

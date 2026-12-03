@@ -90,6 +90,12 @@
     "global": "~/.factory/skills/"
   },
   {
+    "name": "freehand",
+    "display": "Freehand",
+    "local": ".freehand/skills/",
+    "global": "~/.freehand/skills/"
+  },
+  {
     "name": "gemini-cli",
     "display": "Gemini CLI",
     "global": "~/.gemini/skills/",

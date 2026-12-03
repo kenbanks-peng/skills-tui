@@ -54,11 +54,11 @@ repos = ["anthropics/skills", "file:///path/to/skills"]
 cache_expiry_hours = 24
 
 [agents]
-enabled = ["claude-code", "codex", "pi"]
+enabled = ["claude-code", "codex", "freehand", "pi"]
 
 [agents.universal]
 both = ["codex", "pi"]
-local = []
+local = ["freehand"]
 
 [[custom-agents]]
 name = "portable"
@@ -67,6 +67,13 @@ local = ".portable/skills"
 global = "~/.config/portable/skills"
 mode = "copy" # Default: "symlink"
 ```
+
+Freehand is enabled in new configurations. For an existing config, add `"freehand"`
+to `[agents].enabled` and `[agents.universal].local`. User Scope skills are linked
+into `~/.freehand/skills`; Project Scope skills are discovered directly from
+`<project>/.agents/skills`. The built-in project-specific path is
+`<project>/.freehand/skills` when universal discovery is not configured. Freehand
+does not discover the shared `~/.agents/skills` user location directly.
 
 Skill Selections are stored in
 `~/.local/state/skills-tui/skill-selections.toml`, separate from config.

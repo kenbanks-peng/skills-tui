@@ -24,6 +24,7 @@ enabled = [
   "claude-code",
   "codex",
   "cursor",
+  "freehand",
   "gemini-cli",
   "hermes-agent",
   "opencode",
@@ -86,6 +87,7 @@ local = [
   "antigravity",
   "command-code",
   "cursor",
+  "freehand",
   "goose",
   "replit",
 ]
