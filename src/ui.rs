@@ -267,14 +267,20 @@ impl App {
                                     .iter()
                                     .any(|s| s.repo == repo && s.name == skill.name)
                             });
-                        if !already_selected {
-                            let action = Action::Install {
+                        let action = if already_selected {
+                            Action::Toggle {
                                 repo: repo.into(),
                                 name: skill.name.clone(),
                                 scope: self.scope,
-                            };
-                            self.send(sender, action);
-                        }
+                            }
+                        } else {
+                            Action::Install {
+                                repo: repo.into(),
+                                name: skill.name.clone(),
+                                scope: self.scope,
+                            }
+                        };
+                        self.send(sender, action);
                     }
                 }
                 KeyCode::Char('/') => self.focus = Focus::Query,
@@ -339,7 +345,6 @@ impl App {
                 Focus::Repos => {
                     self.focus = Focus::Skills;
                 }
-                Focus::Skills if self.service == 1 => {}
                 Focus::Skills => {
                     if let Some(row) = self.rows().get(self.skill_index).cloned() {
                         if self.snapshot.inventory.stale.contains(&row.repo) && !self.selected(&row)
@@ -1029,7 +1034,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, service: usize, focus: Focus) {
     let actions = match service {
         1 => [
             ("Navigate: ", "Tab/Arrows"),
-            ("Filter: ", "/"),
+            ("Remove: ", "Enter"),
             ("Scope: ", "g"),
             ("Quit: ", "Esc"),
         ],
@@ -1039,7 +1044,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, service: usize, focus: Focus) {
                 if focus == Focus::Query {
                     "Search: "
                 } else {
-                    "Install: "
+                    "Install/Remove: "
                 },
                 "Enter",
             ),
@@ -1381,7 +1386,7 @@ mod tests {
     }
 
     #[test]
-    fn installed_view_is_a_read_only_agent_visibility_table() {
+    fn installed_view_shows_agent_visibility_and_removes_selected_skills() {
         let (_temp, mut app) = app();
         app.service = 1;
         app.focus = Focus::Skills;
@@ -1409,10 +1414,28 @@ mod tests {
         assert!(text.contains("✓"));
         assert!(!text.contains("Preview"));
         let (tx, rx) = mpsc::channel();
-        for key in [KeyCode::Enter, KeyCode::Char(' ')] {
-            app.key(KeyEvent::new(key, KeyModifiers::NONE), &tx);
-        }
-        assert!(rx.try_recv().is_err());
+        app.busy = false;
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx);
+        assert!(
+            rx.try_recv().is_err(),
+            "Unselected instances have no repository to remove"
+        );
+        app.snapshot
+            .selections
+            .set(
+                Scope::User,
+                &app.locations.project,
+                vec![crate::state::Selection {
+                    repo: "owner/repo".into(),
+                    name: "example".into(),
+                }],
+            )
+            .unwrap();
+        app.installed = ReadModel::build(&app.locations, app.snapshot.clone()).installed;
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx);
+        assert!(
+            matches!(rx.try_recv().unwrap(), Action::Toggle { repo, name, scope: Scope::User } if repo == "owner/repo" && name == "example")
+        );
         assert!(path.join("SKILL.md").is_file());
     }
 
@@ -1454,7 +1477,10 @@ mod tests {
             )
             .unwrap();
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx);
-        assert!(rx.try_recv().is_err());
+        assert!(
+            matches!(rx.try_recv().unwrap(), Action::Toggle { repo, name, scope: Scope::Project } if repo == "owner/repo" && name == "example")
+        );
+        app.busy = false;
         app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &tx);
         assert_eq!(app.focus, Focus::Query);
         assert!(!app.focus_order().contains(&Focus::Search));

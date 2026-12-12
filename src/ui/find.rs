@@ -238,7 +238,7 @@ impl Find {
                 ),
                 Line::default(),
                 Line::raw(if selected {
-                    "Already selected in this scope.".to_owned()
+                    "Enter: remove from this scope".to_owned()
                 } else if busy {
                     "Wait for synchronization to finish.".to_owned()
                 } else {

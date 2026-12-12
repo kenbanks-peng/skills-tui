@@ -3,8 +3,8 @@
 A native Rust terminal UI to inspect and manage agent skills.
 
 - Browse configured repositories and preview Skill definitions.
-- Inspect Installed Skills and their Agent Visibility in a read-only table.
-- Search the skills.sh catalog and install a selected Skill with native Rust.
+- Inspect Installed Skills and their Agent Visibility; Enter removes a selected Skill.
+- Search the skills.sh catalog; Enter installs a result or removes it when already selected.
 - Save Skill Selections in User Scope or Project Scope.
 - Restore missing selections and manage Agent Visibility through links or portable copies.
 - Apply repository updates without blocking the interface.
