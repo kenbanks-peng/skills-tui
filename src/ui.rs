@@ -19,7 +19,10 @@ use ratatui::{
 };
 use std::{io::IsTerminal, sync::mpsc, thread, time::Duration};
 
-const SERVICES: [&str; 2] = ["View by repo", "Find"];
+const SERVICES: [&str; 3] = ["View by repo", "View Enabled Skills", "Find"];
+const BY_REPO: usize = 0;
+const ENABLED: usize = 1;
+const FIND: usize = 2;
 const ACCENT: Color = Color::Rgb(203, 166, 247);
 const TEXT: Color = Color::Rgb(205, 214, 244);
 const MUTED: Color = Color::Rgb(127, 132, 156);
@@ -57,7 +60,6 @@ pub struct App {
     skill_index: usize,
     setting_index: usize,
     filter: String,
-    enabled_only: bool,
     preview_scroll: u16,
     busy: bool,
     refreshing: bool,
@@ -88,7 +90,6 @@ impl App {
             skill_index: 0,
             setting_index: 0,
             filter: String::new(),
-            enabled_only: false,
             preview_scroll: 0,
             busy: true,
             refreshing: true,
@@ -102,10 +103,14 @@ impl App {
     }
     fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
-        for (repo, skills) in &self.snapshot.inventory.repos {
-            if self.snapshot.config.repos.get(self.repo_index) != Some(repo) {
+        let enabled = self.service == ENABLED;
+        for (index, repo) in self.snapshot.config.repos.iter().enumerate() {
+            if !enabled && index != self.repo_index {
                 continue;
             }
+            let Some(skills) = self.snapshot.inventory.repos.get(repo) else {
+                continue;
+            };
             for Skill {
                 name,
                 path,
@@ -121,7 +126,7 @@ impl App {
             }
         }
         let filter = self.filter.to_lowercase();
-        if self.enabled_only {
+        if enabled {
             rows.retain(|r| self.selected(r));
         }
         rows.retain(|r| {
@@ -143,14 +148,13 @@ impl App {
     }
     fn focus_order(&self) -> Vec<Focus> {
         let mut order = vec![Focus::Services];
-        if self.service == 0 {
-            order.push(Focus::Repos);
-        }
-        if self.service == 1 {
-            order.push(Focus::Query);
+        match self.service {
+            BY_REPO => order.push(Focus::Repos),
+            FIND => order.push(Focus::Query),
+            _ => {}
         }
         order.push(Focus::Skills);
-        if self.service == 0 {
+        if self.service != FIND {
             order.push(Focus::Search);
         }
         order.push(Focus::Settings);
@@ -210,7 +214,7 @@ impl App {
                 return false;
             }
             KeyCode::Esc => {
-                if self.service == 1 && matches!(self.focus, Focus::Query | Focus::Skills) {
+                if self.service == FIND && matches!(self.focus, Focus::Query | Focus::Skills) {
                     if self.find.searching() {
                         self.find.cancel();
                     } else {
@@ -231,11 +235,11 @@ impl App {
             }
             _ => {}
         }
-        if self.service == 1 && self.focus == Focus::Query {
+        if self.service == FIND && self.focus == Focus::Query {
             self.find.edit(key);
             return false;
         }
-        if self.service == 1 && self.focus == Focus::Skills {
+        if self.service == FIND && self.focus == Focus::Skills {
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => self.find.move_index(false, 1),
                 KeyCode::Down | KeyCode::Char('j') => self.find.move_index(true, 1),
@@ -307,13 +311,8 @@ impl App {
                 self.scope = self.scope.toggle();
                 self.skill_index = 0;
             }
-            KeyCode::Char('/') if self.service == 0 => {
+            KeyCode::Char('/') if self.service != FIND => {
                 self.focus = Focus::Search;
-            }
-            KeyCode::Char('s') if self.service == 0 => {
-                self.enabled_only = !self.enabled_only;
-                self.skill_index = 0;
-                self.preview_scroll = 0;
             }
             KeyCode::Char('r') => self.send(sender, Action::Refresh),
             KeyCode::PageDown => {
@@ -326,10 +325,10 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => self.move_index(true),
             KeyCode::Enter | KeyCode::Char(' ') => match self.focus {
                 Focus::Services => {
-                    self.focus = if self.service == 0 {
-                        Focus::Repos
-                    } else {
-                        Focus::Query
+                    self.focus = match self.service {
+                        BY_REPO => Focus::Repos,
+                        FIND => Focus::Query,
+                        _ => Focus::Skills,
                     };
                 }
                 Focus::Repos => {
@@ -424,7 +423,7 @@ impl App {
             self.focus == Focus::Services,
         );
         self.draw_settings(frame, side[2]);
-        if self.service == 1 {
+        if self.service == FIND {
             self.find.draw(
                 frame,
                 columns[1],
@@ -447,7 +446,7 @@ impl App {
         }
         draw_footer(frame, outer[1], self.service, self.focus);
         let footer = outer[1];
-        let filter_disabled = self.service == 1;
+        let filter_disabled = self.service == FIND;
         let search = if filter_disabled {
             String::new()
         } else if self.filter.is_empty() {
@@ -490,7 +489,7 @@ impl App {
         // like the labeled shortcuts above it. Reserve the action's width so
         // long progress messages cannot push warning/error counts off screen.
         let text_field =
-            self.focus == Focus::Search || (self.service == 1 && self.focus == Focus::Query);
+            self.focus == Focus::Search || (self.service == FIND && self.focus == Focus::Query);
         let indicator = self.diagnostics.indicator(!text_field);
         let status_area = Rect::new(
             footer.x + 2,
@@ -558,7 +557,7 @@ impl App {
         self.refreshing = false;
     }
     fn prepare_preview(&mut self) {
-        let path = (self.service == 0)
+        let path = (self.service != FIND)
             .then(|| {
                 self.rows()
                     .get(self.skill_index)
@@ -656,6 +655,22 @@ impl App {
                 .collect::<Vec<_>>(),
         );
         let show_preview = widths[2] > 0;
+        if self.service == ENABLED {
+            let list_width = area
+                .width
+                .saturating_sub(widths[2] + u16::from(show_preview));
+            let parts = Layout::horizontal([
+                Constraint::Length(list_width),
+                Constraint::Length(widths[2]),
+            ])
+            .spacing(u16::from(show_preview))
+            .split(area);
+            self.draw_enabled(frame, parts[0], &rows);
+            if show_preview {
+                self.draw_preview(frame, parts[1], &rows);
+            }
+            return;
+        }
         let parts = Layout::horizontal(
             widths[..if show_preview { 3 } else { 2 }]
                 .iter()
@@ -704,8 +719,6 @@ impl App {
             parts[1],
             if stale {
                 "Skills · stale cache (browse only)"
-            } else if self.enabled_only {
-                "Skills · enabled only (s to show all)"
             } else {
                 "Skills (Space to select)"
             },
@@ -713,9 +726,52 @@ impl App {
             self.skill_index,
             self.focus == Focus::Skills,
         );
-        if !show_preview {
-            return;
+        if show_preview {
+            self.draw_preview(frame, parts[2], &rows);
         }
+    }
+    fn draw_enabled(&self, frame: &mut Frame, area: Rect, rows: &[Row]) {
+        let mut items = Vec::new();
+        let mut selected = None;
+        for (i, row) in rows.iter().enumerate() {
+            if i == 0 || rows[i - 1].repo != row.repo {
+                let label = if self.snapshot.inventory.stale.contains(&row.repo) {
+                    format!("{} [stale]", row.repo)
+                } else {
+                    row.repo.clone()
+                };
+                items.push(ListItem::new(label).style(Style::default().fg(LAVENDER).bold()));
+            }
+            if i == self.skill_index {
+                selected = Some(items.len());
+            }
+            items.push(
+                ListItem::new(format!("  [✓] {}", row.name)).style(Style::default().fg(GREEN)),
+            );
+        }
+        if items.is_empty() {
+            items.push(
+                ListItem::new(if self.busy {
+                    "Reading repositories..."
+                } else {
+                    "No enabled skills"
+                })
+                .style(Style::default().fg(MUTED)),
+            );
+        }
+        let mut state = ListState::default().with_selected(selected);
+        frame.render_stateful_widget(
+            List::new(items)
+                .block(panel(
+                    "Enabled Skills (Space to disable)",
+                    self.focus == Focus::Skills,
+                ))
+                .highlight_style(Style::default().bg(Color::Rgb(69, 71, 90)).fg(YELLOW)),
+            area,
+            &mut state,
+        );
+    }
+    fn draw_preview(&self, frame: &mut Frame, area: Rect, rows: &[Row]) {
         let preview = if let Some(row) = rows.get(self.skill_index) {
             let path = row.path.join("SKILL.md");
             match self.preview.get(&path) {
@@ -737,7 +793,7 @@ impl App {
                 .wrap(Wrap { trim: false })
                 .scroll((self.preview_scroll, 0))
                 .block(panel("Preview", false)),
-            parts[2],
+            area,
         );
     }
 }
@@ -923,7 +979,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, service: usize, focus: Focus) {
     );
     let mut spans = Vec::new();
     let actions: &[(&str, &str)] = match service {
-        1 => &[
+        FIND => &[
             ("Navigate: ", "Tab/Arrows"),
             (
                 if focus == Focus::Query {
@@ -940,7 +996,6 @@ fn draw_footer(frame: &mut Frame, area: Rect, service: usize, focus: Focus) {
             ("Navigate: ", "Tab/Arrows"),
             ("Select: ", "Enter"),
             ("Toggle: ", "Space"),
-            ("Enabled only: ", "s"),
             ("Quit: ", "Esc"),
         ],
     };
@@ -1078,39 +1133,66 @@ mod tests {
         (temp, App::new(locations).unwrap())
     }
     #[test]
-    fn s_toggles_enabled_only_skills() {
+    fn enabled_view_lists_only_enabled_skills_grouped_by_repo() {
         let (_temp, mut app) = app();
         app.busy = false;
-        app.focus = Focus::Skills;
-        app.snapshot.config.repos = vec!["one/repo".into()];
-        app.snapshot.inventory.repos.insert(
-            "one/repo".into(),
-            ["a", "b", "c"]
-                .map(|name| Skill {
-                    name: name.into(),
-                    path: app.locations.cache.join(name),
-                    description: String::new(),
-                })
-                .to_vec(),
-        );
+        app.snapshot.config.repos = vec!["one/repo".into(), "two/repo".into(), "three/repo".into()];
+        for (repo, names) in [
+            ("one/repo", ["a", "b"]),
+            ("two/repo", ["c", "d"]),
+            ("three/repo", ["e", "f"]),
+        ] {
+            app.snapshot.inventory.repos.insert(
+                repo.into(),
+                names
+                    .map(|name| Skill {
+                        name: name.into(),
+                        path: app.locations.cache.join(name),
+                        description: String::new(),
+                    })
+                    .to_vec(),
+            );
+        }
         app.snapshot
             .selections
             .set(
                 Scope::User,
                 &app.locations.project,
-                vec![crate::state::Selection {
-                    repo: "one/repo".into(),
-                    name: "b".into(),
-                }],
+                [("one/repo", "b"), ("three/repo", "e"), ("three/repo", "f")]
+                    .map(|(repo, name)| crate::state::Selection {
+                        repo: repo.into(),
+                        name: name.into(),
+                    })
+                    .to_vec(),
             )
             .unwrap();
         let names = |app: &App| app.rows().into_iter().map(|r| r.name).collect::<Vec<_>>();
-        assert_eq!(names(&app), ["a", "b", "c"]);
-        let (tx, _rx) = mpsc::channel();
+        assert_eq!(names(&app), ["a", "b"]);
+        let (tx, rx) = mpsc::channel();
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &tx);
+        assert_eq!(app.service, ENABLED);
+        assert_eq!(names(&app), ["b", "e", "f"]);
+        assert_eq!(
+            app.focus_order(),
+            [
+                Focus::Services,
+                Focus::Skills,
+                Focus::Search,
+                Focus::Settings
+            ]
+        );
+        let text = rendered(&mut app, 206, 46);
+        assert!(text.contains("one/repo") && text.contains("three/repo"));
+        assert!(!text.contains("two/repo") && !text.contains("Repositories"));
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx);
+        assert_eq!(app.focus, Focus::Skills);
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &tx);
+        app.key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE), &tx);
+        assert!(
+            matches!(rx.try_recv().unwrap(), Action::Toggle { repo, name, scope: Scope::User } if repo == "three/repo" && name == "e")
+        );
         app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE), &tx);
-        assert_eq!(names(&app), ["b"]);
-        app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE), &tx);
-        assert_eq!(names(&app), ["a", "b", "c"]);
+        assert_eq!(names(&app), ["b", "e", "f"]);
     }
     #[test]
     fn narrow_terminal_shows_size_message() {
@@ -1235,7 +1317,7 @@ mod tests {
     #[test]
     fn find_keeps_filter_visible_but_disabled() {
         let (_temp, mut app) = app();
-        app.service = 1;
+        app.service = FIND;
         app.busy = false;
         let mut terminal = Terminal::new(TestBackend::new(206, 46)).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
@@ -1305,7 +1387,7 @@ mod tests {
     #[test]
     fn find_query_captures_command_keys_and_result_installs_in_selected_scope() {
         let (_temp, mut app) = app();
-        app.service = 1;
+        app.service = FIND;
         app.focus = Focus::Query;
         app.busy = false;
         let (tx, rx) = mpsc::channel();
@@ -1513,8 +1595,8 @@ mod tests {
         for (service, focus, shortcut) in [
             (0, Focus::Services, true),
             (0, Focus::Search, false),
-            (1, Focus::Query, false),
-            (1, Focus::Skills, true),
+            (FIND, Focus::Query, false),
+            (FIND, Focus::Skills, true),
         ] {
             app.service = service;
             app.focus = focus;
@@ -1599,7 +1681,7 @@ mod tests {
         app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE), &tx);
         assert!(!app.diagnostics.open);
         assert_eq!(app.filter, "keepe");
-        app.service = 1;
+        app.service = FIND;
         app.focus = Focus::Query;
         app.find.query = "keep".into();
         app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE), &tx);
@@ -1616,7 +1698,7 @@ mod tests {
     fn old_diagnostics_shortcuts_do_not_open_the_panel() {
         let (_temp, mut app) = app();
         let (tx, _rx) = mpsc::channel();
-        for (service, focus) in [(0, Focus::Services), (1, Focus::Skills)] {
+        for (service, focus) in [(0, Focus::Services), (FIND, Focus::Skills)] {
             app.service = service;
             app.focus = focus;
             for key in [KeyCode::Char('d'), KeyCode::F(2)] {
