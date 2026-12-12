@@ -68,8 +68,6 @@ replacement.
 
 ## UI reads and troubleshooting
 
-Installed rows and agent visibility are captured on the background manager worker
-for each snapshot. Drawing uses that read model, not live filesystem scans.
 Skill previews are loaded on a separate reader and cached by path (up to 64
 entries, with a 256 KiB read limit per file). Completed synchronization invalidates
 the cache, and late replies from older snapshots are ignored. Press `r` to

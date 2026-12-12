@@ -1,7 +1,6 @@
 mod diagnostics;
 mod find;
 mod preview;
-mod read_model;
 
 use crate::{
     config::{Config, Locations, Scope},
@@ -13,18 +12,14 @@ use anyhow::{Result, ensure};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Flex, Layout, Rect},
+    layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{
-        Block, BorderType, Borders, Cell, List, ListItem, ListState, Padding, Paragraph,
-        Row as TableRow, Table, TableState, Wrap,
-    },
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Padding, Paragraph, Wrap},
 };
-use read_model::ReadModel;
-use std::{collections::BTreeSet, io::IsTerminal, sync::mpsc, thread, time::Duration};
+use std::{io::IsTerminal, sync::mpsc, thread, time::Duration};
 
-const SERVICES: [&str; 3] = ["View by repo", "View by skill", "Find"];
+const SERVICES: [&str; 2] = ["View by repo", "Find"];
 const ACCENT: Color = Color::Rgb(203, 166, 247);
 const TEXT: Color = Color::Rgb(205, 214, 244);
 const MUTED: Color = Color::Rgb(127, 132, 156);
@@ -51,7 +46,6 @@ struct Row {
     name: String,
     path: std::path::PathBuf,
     description: String,
-    visible: BTreeSet<String>,
 }
 pub struct App {
     locations: Locations,
@@ -70,7 +64,6 @@ pub struct App {
     status: String,
     find: find::Find,
     installing: Option<(String, Scope)>,
-    installed: [Vec<Row>; 2],
     preview: preview::Preview,
     diagnostics: diagnostics::Diagnostics,
     progress: Option<String>,
@@ -102,7 +95,6 @@ impl App {
             status: "Synchronizing skills in background...".into(),
             find: find::Find::default(),
             installing: None,
-            installed: Default::default(),
             preview: Default::default(),
             diagnostics: Default::default(),
             progress: None,
@@ -110,39 +102,29 @@ impl App {
     }
     fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
-        if self.service == 1 {
-            rows = self.installed[usize::from(self.scope == Scope::Project)].clone();
-        } else {
-            for (repo, skills) in &self.snapshot.inventory.repos {
-                if self.service == 0
-                    && self.snapshot.config.repos.get(self.repo_index) != Some(repo)
-                {
-                    continue;
-                }
-                for Skill {
-                    name,
-                    path,
-                    description,
-                } in skills
-                {
-                    rows.push(Row {
-                        repo: repo.clone(),
-                        name: name.clone(),
-                        path: path.clone(),
-                        description: description.clone(),
-                        visible: BTreeSet::new(),
-                    });
-                }
+        for (repo, skills) in &self.snapshot.inventory.repos {
+            if self.snapshot.config.repos.get(self.repo_index) != Some(repo) {
+                continue;
+            }
+            for Skill {
+                name,
+                path,
+                description,
+            } in skills
+            {
+                rows.push(Row {
+                    repo: repo.clone(),
+                    name: name.clone(),
+                    path: path.clone(),
+                    description: description.clone(),
+                });
             }
         }
         let filter = self.filter.to_lowercase();
-        if self.enabled_only && self.service == 0 {
+        if self.enabled_only {
             rows.retain(|r| self.selected(r));
         }
         rows.retain(|r| {
-            if self.service == 1 {
-                return r.name.to_lowercase().contains(&filter);
-            }
             format!("{} {} {}", r.name, r.repo, r.description)
                 .to_lowercase()
                 .contains(&filter)
@@ -164,11 +146,11 @@ impl App {
         if self.service == 0 {
             order.push(Focus::Repos);
         }
-        if self.service == 2 {
+        if self.service == 1 {
             order.push(Focus::Query);
         }
         order.push(Focus::Skills);
-        if self.service < 2 {
+        if self.service == 0 {
             order.push(Focus::Search);
         }
         order.push(Focus::Settings);
@@ -228,7 +210,7 @@ impl App {
                 return false;
             }
             KeyCode::Esc => {
-                if self.service == 2 && matches!(self.focus, Focus::Query | Focus::Skills) {
+                if self.service == 1 && matches!(self.focus, Focus::Query | Focus::Skills) {
                     if self.find.searching() {
                         self.find.cancel();
                     } else {
@@ -249,11 +231,11 @@ impl App {
             }
             _ => {}
         }
-        if self.service == 2 && self.focus == Focus::Query {
+        if self.service == 1 && self.focus == Focus::Query {
             self.find.edit(key);
             return false;
         }
-        if self.service == 2 && self.focus == Focus::Skills {
+        if self.service == 1 && self.focus == Focus::Skills {
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => self.find.move_index(false, 1),
                 KeyCode::Down | KeyCode::Char('j') => self.find.move_index(true, 1),
@@ -325,7 +307,7 @@ impl App {
                 self.scope = self.scope.toggle();
                 self.skill_index = 0;
             }
-            KeyCode::Char('/') if self.service < 2 => {
+            KeyCode::Char('/') if self.service == 0 => {
                 self.focus = Focus::Search;
             }
             KeyCode::Char('s') if self.service == 0 => {
@@ -346,10 +328,8 @@ impl App {
                 Focus::Services => {
                     self.focus = if self.service == 0 {
                         Focus::Repos
-                    } else if self.service == 2 {
-                        Focus::Query
                     } else {
-                        Focus::Skills
+                        Focus::Query
                     };
                 }
                 Focus::Repos => {
@@ -360,9 +340,6 @@ impl App {
                         if self.snapshot.inventory.stale.contains(&row.repo) && !self.selected(&row)
                         {
                             self.status = "Cached skills are browse-only. Refresh this repository before selecting.".into();
-                        } else if row.repo.is_empty() {
-                            self.status =
-                                "This Skill Instance has no saved repository selection.".into();
                         } else {
                             self.send(
                                 sender,
@@ -448,8 +425,6 @@ impl App {
         );
         self.draw_settings(frame, side[2]);
         if self.service == 1 {
-            self.draw_installed(frame, columns[1]);
-        } else if self.service == 2 {
             self.find.draw(
                 frame,
                 columns[1],
@@ -472,7 +447,7 @@ impl App {
         }
         draw_footer(frame, outer[1], self.service, self.focus);
         let footer = outer[1];
-        let filter_disabled = self.service >= 2;
+        let filter_disabled = self.service == 1;
         let search = if filter_disabled {
             String::new()
         } else if self.filter.is_empty() {
@@ -515,7 +490,7 @@ impl App {
         // like the labeled shortcuts above it. Reserve the action's width so
         // long progress messages cannot push warning/error counts off screen.
         let text_field =
-            self.focus == Focus::Search || (self.service == 2 && self.focus == Focus::Query);
+            self.focus == Focus::Search || (self.service == 1 && self.focus == Focus::Query);
         let indicator = self.diagnostics.indicator(!text_field);
         let status_area = Rect::new(
             footer.x + 2,
@@ -544,12 +519,11 @@ impl App {
             self.diagnostics.draw(frame);
         }
     }
-    fn apply_result(&mut self, result: Result<ReadModel>) {
+    fn apply_result(&mut self, result: Result<Snapshot>) {
         self.busy = false;
         self.progress = None;
         match result {
-            Ok(model) => {
-                let snapshot = model.snapshot;
+            Ok(snapshot) => {
                 self.status = if snapshot.errors.is_empty() {
                     if let Some((name, scope)) = self.installing.take() {
                         format!("Installed {name} in {}.", scope.label())
@@ -567,7 +541,6 @@ impl App {
                     "Synchronization incomplete.".into()
                 };
                 self.diagnostics.update(&snapshot);
-                self.installed = model.installed;
                 self.snapshot = snapshot;
                 self.preview.invalidate();
                 self.repo_index = self
@@ -668,84 +641,6 @@ impl App {
             &mut state,
         );
     }
-    fn draw_installed(&self, frame: &mut Frame, area: Rect) {
-        let block = panel("Installed", self.focus == Focus::Skills);
-        let rows = self.rows();
-        if rows.is_empty() {
-            frame.render_widget(
-                Paragraph::new(if self.filter.is_empty() {
-                    "No skills installed"
-                } else {
-                    "No skills match filter"
-                })
-                .style(Style::default().fg(MUTED))
-                .block(block),
-                area,
-            );
-            return;
-        }
-        let agents = self
-            .snapshot
-            .config
-            .agents
-            .iter()
-            .filter(|agent| !self.snapshot.disabled.contains(&agent.name))
-            .collect::<Vec<_>>();
-        let mut header = vec![Cell::from("Skill")];
-        header.extend(agents.iter().map(|agent| {
-            Cell::from(Line::from(agent.display.clone()).alignment(Alignment::Center))
-        }));
-        let name_width = rows
-            .iter()
-            .map(|row| row.name.chars().count())
-            .max()
-            .unwrap_or(0)
-            .max(12);
-        let mut widths = vec![Constraint::Length(
-            name_width.saturating_add(2).min(u16::MAX as usize) as u16,
-        )];
-        widths.extend(agents.iter().map(|agent| {
-            Constraint::Length(
-                (agent.display.chars().count().max(6) + 2).min(u16::MAX as usize) as u16,
-            )
-        }));
-        let items = rows
-            .iter()
-            .map(|row| {
-                let mut cells = vec![Cell::from(row.name.clone())];
-                cells.extend(agents.iter().map(|agent| {
-                    let visible = row.visible.contains(&agent.name);
-                    Cell::from(
-                        Line::from(if visible { "✓" } else { "·" }).alignment(Alignment::Center),
-                    )
-                    .style(Style::default().fg(if visible {
-                        GREEN
-                    } else {
-                        MUTED
-                    }))
-                }));
-                TableRow::new(cells)
-            })
-            .collect::<Vec<_>>();
-        let mut state = TableState::default().with_selected(Some(self.skill_index));
-        frame.render_stateful_widget(
-            Table::new(items, widths)
-                .flex(Flex::Start)
-                .header(
-                    TableRow::new(header)
-                        .style(Style::default().fg(LAVENDER).bold())
-                        .bottom_margin(1),
-                )
-                .row_highlight_style(if self.focus == Focus::Skills {
-                    Style::default().bg(Color::Rgb(69, 71, 90)).fg(YELLOW)
-                } else {
-                    Style::default()
-                })
-                .block(block),
-            area,
-            &mut state,
-        );
-    }
     fn draw_skills(&self, frame: &mut Frame, area: Rect) {
         let rows = self.rows();
         let widths = repository_widths(
@@ -760,53 +655,39 @@ impl App {
                 .map(|skill| skill.name.clone())
                 .collect::<Vec<_>>(),
         );
-        let show_preview = self.service != 0 || widths[2] > 0;
-        let parts = if self.service == 0 {
-            Layout::horizontal(
-                widths[..if show_preview { 3 } else { 2 }]
-                    .iter()
-                    .copied()
-                    .map(Constraint::Length),
-            )
-            .spacing(1)
-            .split(area)
-        } else {
-            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-                .spacing(1)
-                .split(area)
-        };
-        let offset = usize::from(self.service == 0);
-        if self.service == 0 {
-            render_list(
-                frame,
-                parts[0],
-                "Repositories",
-                self.snapshot
-                    .config
-                    .repos
-                    .iter()
-                    .map(|repo| {
-                        if self.snapshot.inventory.stale.contains(repo) {
-                            format!("{repo} [stale]")
-                        } else {
-                            repo.clone()
-                        }
-                    })
-                    .collect(),
-                self.repo_index,
-                self.focus == Focus::Repos,
-            );
-        }
+        let show_preview = widths[2] > 0;
+        let parts = Layout::horizontal(
+            widths[..if show_preview { 3 } else { 2 }]
+                .iter()
+                .copied()
+                .map(Constraint::Length),
+        )
+        .spacing(1)
+        .split(area);
+        render_list(
+            frame,
+            parts[0],
+            "Repositories",
+            self.snapshot
+                .config
+                .repos
+                .iter()
+                .map(|repo| {
+                    if self.snapshot.inventory.stale.contains(repo) {
+                        format!("{repo} [stale]")
+                    } else {
+                        repo.clone()
+                    }
+                })
+                .collect(),
+            self.repo_index,
+            self.focus == Focus::Repos,
+        );
         let items = rows
             .iter()
             .map(|row| {
-                let suffix = if self.service == 2 {
-                    format!(" — {}", row.repo)
-                } else {
-                    String::new()
-                };
                 format!(
-                    "[{}] {}{suffix}",
+                    "[{}] {}",
                     if self.selected(row) { "✓" } else { " " },
                     row.name
                 )
@@ -820,13 +701,11 @@ impl App {
             .is_some_and(|repo| self.snapshot.inventory.stale.contains(repo));
         render_list(
             frame,
-            parts[offset],
+            parts[1],
             if stale {
                 "Skills · stale cache (browse only)"
-            } else if self.enabled_only && self.service == 0 {
+            } else if self.enabled_only {
                 "Skills · enabled only (s to show all)"
-            } else if self.service == 1 {
-                "Installed skills"
             } else {
                 "Skills (Space to select)"
             },
@@ -858,7 +737,7 @@ impl App {
                 .wrap(Wrap { trim: false })
                 .scroll((self.preview_scroll, 0))
                 .block(panel("Preview", false)),
-            parts[offset + 1],
+            parts[2],
         );
     }
 }
@@ -1046,12 +925,6 @@ fn draw_footer(frame: &mut Frame, area: Rect, service: usize, focus: Focus) {
     let actions: &[(&str, &str)] = match service {
         1 => &[
             ("Navigate: ", "Tab/Arrows"),
-            ("Remove: ", "Enter"),
-            ("Scope: ", "g"),
-            ("Quit: ", "Esc"),
-        ],
-        2 => &[
-            ("Navigate: ", "Tab/Arrows"),
             (
                 if focus == Focus::Query {
                     "Search: "
@@ -1092,7 +965,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, service: usize, focus: Focus) {
 enum WorkerEvent {
     Started,
     Progress(crate::repository::Progress),
-    Snapshot(Box<Result<ReadModel>>),
+    Snapshot(Box<Result<Snapshot>>),
 }
 
 // The first refresh runs only after terminal initialization. Afterward the
@@ -1114,7 +987,6 @@ fn background_worker(
             changed: 0,
         })
     })();
-    let cached = cached.map(|snapshot| ReadModel::build(&manager.locations, snapshot));
     if results
         .send(WorkerEvent::Snapshot(Box::new(cached)))
         .is_err()
@@ -1126,11 +998,9 @@ fn background_worker(
         if results.send(WorkerEvent::Started).is_err() {
             break;
         }
-        let result = manager
-            .run_with_progress(next, |progress| {
-                let _ = results.send(WorkerEvent::Progress(progress));
-            })
-            .map(|snapshot| ReadModel::build(&manager.locations, snapshot));
+        let result = manager.run_with_progress(next, |progress| {
+            let _ = results.send(WorkerEvent::Progress(progress));
+        });
         if results
             .send(WorkerEvent::Snapshot(Box::new(result)))
             .is_err()
@@ -1285,7 +1155,6 @@ mod tests {
         let text: String = buffer.content.iter().map(|c| c.symbol()).collect();
         for label in [
             "View by repo",
-            "View by skill",
             "Skills (Space to select)",
             "Preview",
             "Navigate:",
@@ -1366,7 +1235,7 @@ mod tests {
     #[test]
     fn find_keeps_filter_visible_but_disabled() {
         let (_temp, mut app) = app();
-        app.service = 2;
+        app.service = 1;
         app.busy = false;
         let mut terminal = Terminal::new(TestBackend::new(206, 46)).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
@@ -1434,63 +1303,9 @@ mod tests {
     }
 
     #[test]
-    fn installed_view_shows_agent_visibility_and_removes_selected_skills() {
-        let (_temp, mut app) = app();
-        app.service = 1;
-        app.focus = Focus::Skills;
-        let path = app.locations.shared(Scope::User).join("example");
-        fs::create_dir_all(&path).unwrap();
-        fs::write(path.join("SKILL.md"), "# Example").unwrap();
-        app.installed = ReadModel::build(&app.locations, app.snapshot.clone()).installed;
-        let mut terminal = Terminal::new(TestBackend::new(206, 46)).unwrap();
-        terminal.draw(|f| app.draw(f)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let text: String = (0..40)
-            .flat_map(|y| (29..206).map(move |x| buffer[(x, y)].symbol()))
-            .collect();
-        assert!(text.contains("Installed"));
-        assert!(text.contains("Skill"));
-        assert!(text.contains("Claude Code"));
-        let header = (29..206)
-            .map(|x| buffer[(x, 2)].symbol())
-            .collect::<String>();
-        assert!(
-            header.find("Claude Code").unwrap() - header.find("Skill").unwrap() < 25,
-            "Agent columns must stay beside the skill name: {header}"
-        );
-        assert!(text.contains("example"));
-        assert!(text.contains("✓"));
-        assert!(!text.contains("Preview"));
-        let (tx, rx) = mpsc::channel();
-        app.busy = false;
-        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx);
-        assert!(
-            rx.try_recv().is_err(),
-            "Unselected instances have no repository to remove"
-        );
-        app.snapshot
-            .selections
-            .set(
-                Scope::User,
-                &app.locations.project,
-                vec![crate::state::Selection {
-                    repo: "owner/repo".into(),
-                    name: "example".into(),
-                }],
-            )
-            .unwrap();
-        app.installed = ReadModel::build(&app.locations, app.snapshot.clone()).installed;
-        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx);
-        assert!(
-            matches!(rx.try_recv().unwrap(), Action::Toggle { repo, name, scope: Scope::User } if repo == "owner/repo" && name == "example")
-        );
-        assert!(path.join("SKILL.md").is_file());
-    }
-
-    #[test]
     fn find_query_captures_command_keys_and_result_installs_in_selected_scope() {
         let (_temp, mut app) = app();
-        app.service = 2;
+        app.service = 1;
         app.focus = Focus::Query;
         app.busy = false;
         let (tx, rx) = mpsc::channel();
@@ -1568,7 +1383,7 @@ mod tests {
         fn snapshot(rx: &mpsc::Receiver<WorkerEvent>) -> Snapshot {
             loop {
                 match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
-                    WorkerEvent::Snapshot(result) => return result.unwrap().snapshot,
+                    WorkerEvent::Snapshot(result) => return result.unwrap(),
                     WorkerEvent::Progress(progress) => {
                         assert!(progress.completed <= progress.total)
                     }
@@ -1651,7 +1466,7 @@ mod tests {
             .inventory
             .warnings
             .push("Invalid front matter".into());
-        app.apply_result(Ok(ReadModel::build(&app.locations, snapshot.clone())));
+        app.apply_result(Ok(snapshot.clone()));
         assert_eq!(app.status, "Skills are up to date.");
         for width in [80, 100, 206] {
             let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
@@ -1671,7 +1486,7 @@ mod tests {
         }
         for changed in [1, 2] {
             snapshot.changed = changed;
-            app.apply_result(Ok(ReadModel::build(&app.locations, snapshot.clone())));
+            app.apply_result(Ok(snapshot.clone()));
             assert_eq!(
                 app.status,
                 format!(
@@ -1689,7 +1504,7 @@ mod tests {
         let mut snapshot = app.snapshot.clone();
         snapshot.errors.push("Repository unavailable".into());
         snapshot.inventory.warnings = vec!["First warning".into(), "Second warning".into()];
-        app.apply_result(Ok(ReadModel::build(&app.locations, snapshot)));
+        app.apply_result(Ok(snapshot));
         app.busy = true;
         app.progress = Some(format!(
             "Checking repositories: {}",
@@ -1698,8 +1513,8 @@ mod tests {
         for (service, focus, shortcut) in [
             (0, Focus::Services, true),
             (0, Focus::Search, false),
-            (2, Focus::Query, false),
-            (2, Focus::Skills, true),
+            (1, Focus::Query, false),
+            (1, Focus::Skills, true),
         ] {
             app.service = service;
             app.focus = focus;
@@ -1727,7 +1542,7 @@ mod tests {
         assert!(footer.contains("Diagnostics: e · 1 error"));
         assert_eq!(buffer[(2, 18)].fg, RED);
         let snapshot = app.snapshot.clone();
-        app.apply_result(Ok(ReadModel::build(&app.locations, snapshot)));
+        app.apply_result(Ok(snapshot));
         let text = rendered(&mut app, 80, 20);
         assert!(!text.contains("1 error"));
         assert!(text.contains("Diagnostics: e"));
@@ -1745,7 +1560,7 @@ mod tests {
             .inventory
             .warnings
             .push("LAST-WARNING: /cache/repo/broken/SKILL.md: Invalid Skill front matter".into());
-        app.apply_result(Ok(ReadModel::build(&app.locations, snapshot)));
+        app.apply_result(Ok(snapshot));
         assert_eq!(app.status, "Synchronization incomplete.");
         let footer = rendered(&mut app, 100, 24);
         assert!(footer.contains("31 errors · 1 warning"));
@@ -1784,7 +1599,7 @@ mod tests {
         app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE), &tx);
         assert!(!app.diagnostics.open);
         assert_eq!(app.filter, "keepe");
-        app.service = 2;
+        app.service = 1;
         app.focus = Focus::Query;
         app.find.query = "keep".into();
         app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE), &tx);
@@ -1801,7 +1616,7 @@ mod tests {
     fn old_diagnostics_shortcuts_do_not_open_the_panel() {
         let (_temp, mut app) = app();
         let (tx, _rx) = mpsc::channel();
-        for (service, focus) in [(0, Focus::Services), (2, Focus::Skills)] {
+        for (service, focus) in [(0, Focus::Services), (1, Focus::Skills)] {
             app.service = service;
             app.focus = focus;
             for key in [KeyCode::Char('d'), KeyCode::F(2)] {
@@ -1822,28 +1637,10 @@ mod tests {
         let text = rendered(&mut app, 100, 24);
         assert!(text.contains("Cannot synchronize: state parse failure"));
         let snapshot = app.snapshot.clone();
-        app.apply_result(Ok(ReadModel::build(&app.locations, snapshot)));
+        app.apply_result(Ok(snapshot));
         let text = rendered(&mut app, 100, 24);
         assert!(text.contains("No errors or warnings"));
         assert!(!text.contains("state parse failure"));
-    }
-
-    #[test]
-    fn installed_rendering_uses_snapshot_data_until_next_synchronization() {
-        let (_temp, mut app) = app();
-        app.service = 1;
-        let installed = app.locations.shared(Scope::User).join("example");
-        fs::create_dir_all(&installed).unwrap();
-        fs::write(installed.join("SKILL.md"), "# Example").unwrap();
-        app.installed = ReadModel::build(&app.locations, app.snapshot.clone()).installed;
-        fs::remove_dir_all(&installed).unwrap();
-        // Drawing still shows the captured row and universal visibility, despite
-        // the files being gone. Only the next worker snapshot refreshes the view.
-        let text = rendered(&mut app, 206, 46);
-        assert!(text.contains("example"));
-        assert!(text.contains('✓'));
-        app.installed = ReadModel::build(&app.locations, app.snapshot.clone()).installed;
-        assert!(rendered(&mut app, 206, 46).contains("No skills installed"));
     }
 
     #[test]

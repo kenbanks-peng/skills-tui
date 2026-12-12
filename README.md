@@ -3,7 +3,6 @@
 A native Rust terminal UI to inspect and manage agent skills.
 
 - Browse configured repositories and preview Skill definitions.
-- Inspect Installed Skills and their Agent Visibility; Enter removes a selected Skill.
 - Search the skills.sh catalog; Enter installs a result or removes it when already selected.
 - Save Skill Selections in User Scope or Project Scope.
 - Restore missing selections and manage Agent Visibility through links or portable copies.
@@ -90,8 +89,7 @@ Copy mode creates self-contained Skill Instances. It preserves unrelated entries
 and removes only copies with a matching ownership marker. Unchanged owned copies
 retain their file identities and timestamps during synchronization.
 
-Previews load in the background and are cached; installed rows and visibility are
-captured per synchronization. Press `r` to pick up external edits. The footer
+Previews load in the background and are cached. Press `r` to pick up external edits. The footer
 keeps sync feedback separate from **Diagnostics**, with yellow warning counts
 and red error counts. Press `e` outside text fields for full details; use arrows,
 Page Up/Page Down, or Home/End to scroll and Esc or `e` to close. The shortcut
