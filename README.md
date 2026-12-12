@@ -105,6 +105,7 @@ See [selection and synchronization](docs/skill-link-reconciliation.md).
 | Tab, Shift+Tab, Left, Right | Change panel |
 | Up, Down | Move through a list |
 | Enter, Space | Select or toggle in repository and settings panels |
+| s | Show only enabled skills in View by repo (toggle) |
 | g | Change Install Scope |
 | / | Focus the filter, or the Find query from results |
 | Page Up, Page Down | Scroll the preview or move through Find results |

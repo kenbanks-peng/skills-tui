@@ -196,10 +196,25 @@ impl Manager {
         if let Some(repo) = new_repository {
             // Find is an explicit configuration change, not routine synchronization.
             let mut document = std::str::from_utf8(&original)?.parse::<toml_edit::DocumentMut>()?;
-            document["repos"]
+            let repos = document["repos"]
                 .as_array_mut()
-                .ok_or_else(|| anyhow::anyhow!("repos must be an array"))?
-                .push(repo);
+                .ok_or_else(|| anyhow::anyhow!("repos must be an array"))?;
+            repos.push(repo);
+            for value in repos.iter_mut() {
+                let decor = value.decor_mut();
+                if !decor
+                    .prefix()
+                    .and_then(|prefix| prefix.as_str())
+                    .is_some_and(|prefix| prefix.contains('\n'))
+                {
+                    decor.set_prefix("\n  ");
+                    decor.set_suffix("");
+                }
+            }
+            repos.set_trailing_comma(true);
+            if !repos.trailing().as_str().is_some_and(|t| t.contains('\n')) {
+                repos.set_trailing("\n");
+            }
             ensure!(
                 fs::read(&self.locations.config)? == original,
                 "Configuration changed during installation; retry"

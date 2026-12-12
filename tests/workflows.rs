@@ -584,7 +584,10 @@ fn catalog_install_adds_repository_and_only_the_chosen_skill_idempotently() {
     assert_eq!(snapshot.config.repos, vec![f.url()]);
     let saved = fs::read_to_string(&f.locations.config).unwrap();
     assert!(saved.contains("# Keep my settings"));
-    assert!(saved.contains("# repositories"));
+    assert!(saved.contains(&format!(
+        "repos = [\n  {},\n] # repositories",
+        toml::Value::String(f.url())
+    )));
     let snapshot = manager.run(action).unwrap();
     assert!(snapshot.errors.is_empty());
     assert_eq!(

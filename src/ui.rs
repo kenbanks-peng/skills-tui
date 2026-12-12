@@ -63,6 +63,7 @@ pub struct App {
     skill_index: usize,
     setting_index: usize,
     filter: String,
+    enabled_only: bool,
     preview_scroll: u16,
     busy: bool,
     refreshing: bool,
@@ -94,6 +95,7 @@ impl App {
             skill_index: 0,
             setting_index: 0,
             filter: String::new(),
+            enabled_only: false,
             preview_scroll: 0,
             busy: true,
             refreshing: true,
@@ -134,6 +136,9 @@ impl App {
             }
         }
         let filter = self.filter.to_lowercase();
+        if self.enabled_only && self.service == 0 {
+            rows.retain(|r| self.selected(r));
+        }
         rows.retain(|r| {
             if self.service == 1 {
                 return r.name.to_lowercase().contains(&filter);
@@ -322,6 +327,11 @@ impl App {
             }
             KeyCode::Char('/') if self.service < 2 => {
                 self.focus = Focus::Search;
+            }
+            KeyCode::Char('s') if self.service == 0 => {
+                self.enabled_only = !self.enabled_only;
+                self.skill_index = 0;
+                self.preview_scroll = 0;
             }
             KeyCode::Char('r') => self.send(sender, Action::Refresh),
             KeyCode::PageDown => {
@@ -813,6 +823,8 @@ impl App {
             parts[offset],
             if stale {
                 "Skills · stale cache (browse only)"
+            } else if self.enabled_only && self.service == 0 {
+                "Skills · enabled only (s to show all)"
             } else if self.service == 1 {
                 "Installed skills"
             } else {
@@ -1031,14 +1043,14 @@ fn draw_footer(frame: &mut Frame, area: Rect, service: usize, focus: Focus) {
         Rect::new(inner.x + 1, inner.y + 2, inner.width.saturating_sub(1), 1),
     );
     let mut spans = Vec::new();
-    let actions = match service {
-        1 => [
+    let actions: &[(&str, &str)] = match service {
+        1 => &[
             ("Navigate: ", "Tab/Arrows"),
             ("Remove: ", "Enter"),
             ("Scope: ", "g"),
             ("Quit: ", "Esc"),
         ],
-        2 => [
+        2 => &[
             ("Navigate: ", "Tab/Arrows"),
             (
                 if focus == Focus::Query {
@@ -1051,10 +1063,11 @@ fn draw_footer(frame: &mut Frame, area: Rect, service: usize, focus: Focus) {
             ("Scope: ", "g (results)"),
             ("Back: ", "Esc"),
         ],
-        _ => [
+        _ => &[
             ("Navigate: ", "Tab/Arrows"),
             ("Select: ", "Enter"),
             ("Toggle: ", "Space"),
+            ("Enabled only: ", "s"),
             ("Quit: ", "Esc"),
         ],
     };
@@ -1193,6 +1206,41 @@ mod tests {
         let locations = Locations::new(temp.path().join("home"), temp.path().join("project"));
         locations.initialize().unwrap();
         (temp, App::new(locations).unwrap())
+    }
+    #[test]
+    fn s_toggles_enabled_only_skills() {
+        let (_temp, mut app) = app();
+        app.busy = false;
+        app.focus = Focus::Skills;
+        app.snapshot.config.repos = vec!["one/repo".into()];
+        app.snapshot.inventory.repos.insert(
+            "one/repo".into(),
+            ["a", "b", "c"]
+                .map(|name| Skill {
+                    name: name.into(),
+                    path: app.locations.cache.join(name),
+                    description: String::new(),
+                })
+                .to_vec(),
+        );
+        app.snapshot
+            .selections
+            .set(
+                Scope::User,
+                &app.locations.project,
+                vec![crate::state::Selection {
+                    repo: "one/repo".into(),
+                    name: "b".into(),
+                }],
+            )
+            .unwrap();
+        let names = |app: &App| app.rows().into_iter().map(|r| r.name).collect::<Vec<_>>();
+        assert_eq!(names(&app), ["a", "b", "c"]);
+        let (tx, _rx) = mpsc::channel();
+        app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE), &tx);
+        assert_eq!(names(&app), ["b"]);
+        app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE), &tx);
+        assert_eq!(names(&app), ["a", "b", "c"]);
     }
     #[test]
     fn narrow_terminal_shows_size_message() {
